@@ -1609,6 +1609,9 @@ def chron_create_event(
     freshness_window_hours: int = 24,
     detection_cadence: str = "",
     max_delivery_delay_hours: int = 24,
+    falsifier: str = "",
+    verifier: str = "",
+    claim: str = "",
 ) -> dict:
     """Create a new event in chron_events.json — plant a temporal stake.
 
@@ -1729,6 +1732,43 @@ def chron_create_event(
                 "query_time": _now_iso(),
             }
         new_event["amplitude"] = amp
+
+    # ── FALSIFIER GATE (F13 assent 2026-11-26) ──
+    # A forecast that cannot name its own disproof is a story. This is the
+    # shared chokepoint every agent writes through, so the requirement lives
+    # here rather than in each caller. Non-forecast events (birthdays, fiscal
+    # windows, CONFIRMED observations) are untouched: they do not claim a
+    # future state, so there is nothing to falsify.
+    is_forecast = str(confidence).upper() == "PREDICTED" or amplitude is not None
+    if is_forecast:
+        missing = [
+            name
+            for name, val in (("falsifier", falsifier), ("verifier", verifier))
+            if not str(val or "").strip()
+        ]
+        if missing:
+            return {
+                "error": "PREDICTION_WITHOUT_FALSIFIER",
+                "detail": (
+                    "Forecast events must carry "
+                    + ", ".join(missing)
+                    + ". Name the observation that would prove this wrong and how "
+                    "the outcome gets read, or file it as OBSERVATION instead of a forecast."
+                ),
+                "missing": missing,
+                "query_time": _now_iso(),
+            }
+        new_event["predictions"] = [
+            {
+                "claim": claim or title,
+                "expected_value": claim or title,
+                "verifier": verifier,
+                "falsifier": falsifier,
+                "confidence": new_event.get("amplitude", 0.5),
+                "unit": "boolean",
+                "threshold": True,
+            }
+        ]
 
     events.append(new_event)
     data["events"] = events
