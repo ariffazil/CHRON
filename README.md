@@ -197,7 +197,7 @@ CHRON serves Streamable HTTP MCP via [`mcp_server.py`](./mcp_server.py) and [`se
 | MCP Surface | **24** tools · 8 resources · 4 prompts (annotated 24/24 in `mcp_annotations.py`) |
 | Episodes | `199,709` |
 | Predictions | `230` total · `85` active · `85` verified · `2` unverifiable awaiting evidence · `11` closed untestable · `0` orphan verification records |
-| Calibration | `78` verified · accuracy `0.6100` (Wilson 95% CI `[0.4662, 0.6804]`) · mean Brier `0.2214` · quality `SUFFICIENT` |
+| Calibration | `84` verified · `48` correct · `32` incorrect · `4` mixed → 48/84 = `0.5714` · Wilson 95% CI `[0.4648, 0.6718]` · mean Brier `0.2244` · quality `SUFFICIENT`. ⚠ Open defect (2026-11-27): `chron_calibration_state` reports accuracy `0.6022` (and `0.5974` on the 83-record scope excluding one synthetic self-test); neither is derivable from its own counts, whose ratios are `0.5714` and `0.5663`. Do not quote the reported accuracy until its definition is fixed. |
 | Attention Debt (`AD`) | `1,357.69` across `53` items (`+21.8127/day`) |
 | Systemd Timers | `chron-edge-midday`, `chron-loop-closer`, `chron-prediction-verifier`, `chron-reality-impact-attestor`, `chron-task0-reconciliation` active |
 
