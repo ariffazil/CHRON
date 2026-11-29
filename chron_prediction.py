@@ -62,13 +62,26 @@ CALIBRATION_FILE = Path("/root/chron/data/calibration.json")
 # a market level copied stale. A false gate is worse than an honest gap.
 POLICY_ENFORCEMENT: dict[str, dict] = {
     "RANGE_STALE_AT_MINT": {
-        "status": "INSTRUMENT_MISSING",
+        # ENFORCED_AT_MINT (2026-11-30, "sah — tutup jurang consequence tu"):
+        # the instrument now answers at mint. _enforce_range_stale_at_mint runs
+        # the sealed Brent lesson's spot-check (market subject + range shape +
+        # no mint-time market evidence) and clamps confidence when an admitted
+        # policy of this class is active. The subject classifier matches only
+        # live-market subjects, so boolean/policy claims are not refused — this
+        # is the named instrument, not a shape-only false gate.
+        "status": "ENFORCED_AT_MINT",
+        "instrument": "_enforce_range_stale_at_mint",
         "requires": (
             "a spot-check of the live level recorded in evidence_snapshot at mint, "
             "plus a subject classifier that can tell a market range from a boolean claim"
         ),
     },
 }
+
+# Confidence ceiling for an un-spot-checked market range under an admitted
+# RANGE_STALE_AT_MINT policy. The range is stale before the clock starts, so
+# the mint may not carry high confidence in it without a live-level probe.
+RANGE_STALE_ENFORCEMENT_CEILING = 0.5
 
 
 def policy_gate_note(
@@ -405,6 +418,11 @@ def create_prediction(
         if pred["confidence"] > ceiling:
             pred["confidence"] = ceiling
             pred["_rfilter_clamped"] = True
+
+    # Mint-time policy enforcement (consequence-gap closure, 2026-11-30): an
+    # admitted RANGE_STALE_AT_MINT policy clamps an un-spot-checked market range
+    # at birth. No admitted policy / non-matching claim ⇒ nothing changes.
+    _enforce_range_stale_at_mint(pred)
 
     pred.update(extra)
     save_prediction(pred)
@@ -1004,6 +1022,77 @@ def _classify_error(prediction: dict) -> str:
     if has_range_shape and market_subject and not mint_market_evidence:
         return "RANGE_STALE_AT_MINT"
     return "UNKNOWN"
+
+
+# ───────────────────── MINT-TIME POLICY ENFORCEMENT ─────────────────────
+# Consequence-gap closure (2026-11-30, "sah — tutup jurang consequence tu").
+# Before this, an admitted POLICY was recorded as annotation only (_policy_state
+# policy_applied=False) and no decision surface consumed it — the lesson->policy
+# chain stopped at admission. This wires the registered instrument into the mint
+# so an admitted RANGE_STALE_AT_MINT policy actually influences the decision.
+
+
+def _active_range_stale_policy() -> bool:
+    """True iff a lesson ADMITTED to POLICY carries error_type RANGE_STALE_AT_MINT.
+
+    Reads only admitted policies (load_active_policies filters status==POLICY);
+    a CANDIDATE lesson never triggers enforcement. Fail-soft: a store read error
+    means no enforcement, never a blocked mint.
+    """
+    try:
+        from chron.chron_learn import load_active_policies
+
+        for p in load_active_policies():
+            if str(p.get("error_type") or "").upper() == "RANGE_STALE_AT_MINT":
+                return True
+    except Exception:  # noqa: BLE001 - never block generation on a read
+        return False
+    return False
+
+
+def _enforce_range_stale_at_mint(pred: dict) -> bool:
+    """Enforce an admitted RANGE_STALE_AT_MINT policy at mint. Returns True iff fired.
+
+    Reuses the sealed Brent lesson's spot-check (pred-a1210fe9e53c: "Brent 65-75"
+    minted while spot was 98.3): a market-range claim with no mint-time market
+    evidence is stale before the clock starts. When an admitted policy of this
+    class is active and the spot-check fires, confidence is clamped to
+    RANGE_STALE_ENFORCEMENT_CEILING and the enforcement is recorded explicitly.
+
+    NOT a false gate: _RANGE_SUBJECT_RE matches only live-market subjects, so the
+    boolean/policy claims (the 28 future threshold claims) are never refused.
+
+    Enforcement is EXPLICIT (policy_enforced + the clamp written into the birth
+    record), never the silent calibration application the policy_applied invariant
+    (tests/test_calibration_loop.py) forbids. With no admitted policy, or a claim
+    that is not an un-spot-checked market range, nothing changes.
+    """
+    if not _active_range_stale_policy():
+        return False
+    claim = " ".join(str(pred.get(k) or "") for k in ("claim", "expected_outcome"))
+    has_range_shape = bool(_RANGE_CLAIM_RE.search(claim))
+    market_subject = bool(_RANGE_SUBJECT_RE.search(claim))
+    snap = pred.get("evidence_snapshot") or []
+    mint_market_evidence = any(
+        isinstance(e, dict)
+        and str(e.get("evidence_class", "")).upper() not in ("", "EVENT_REFERENCE")
+        for e in snap
+    )
+    if not (has_range_shape and market_subject and not mint_market_evidence):
+        return False
+    if pred.get("confidence", 0) > RANGE_STALE_ENFORCEMENT_CEILING:
+        pred["confidence"] = RANGE_STALE_ENFORCEMENT_CEILING
+    pred["policy_enforced"] = sorted(
+        set((pred.get("policy_enforced") or []) + ["RANGE_STALE_AT_MINT"])
+    )
+    pred["_range_policy_clamped"] = True
+    return True
+
+
+# Back the registry's ENFORCED_AT_MINT claim with the real callable instrument,
+# so the phantom-instrument guard (tests/test_policy_retirement.py) passes: no
+# entry may claim enforcement without a check that exists.
+POLICY_ENFORCEMENT["RANGE_STALE_AT_MINT"]["check"] = _enforce_range_stale_at_mint
 
 
 # ───────────────────────── CALIBRATION ─────────────────────────

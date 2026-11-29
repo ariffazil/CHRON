@@ -145,7 +145,10 @@ def test_dry_run_retires_nothing(store, tmp_path, monkeypatch):
 # ── honest enforcement status ────────────────────────────────────────────
 
 
-def test_range_stale_policy_is_reported_admission_only(monkeypatch):
+def test_range_stale_policy_is_reported_enforced_at_mint(monkeypatch):
+    # Consequence-gap closure (2026-11-30, "sah — tutup jurang consequence tu"):
+    # the instrument now exists, so an admitted RANGE_STALE_AT_MINT policy is
+    # ENFORCED_AT_MINT, not admission-only.
     monkeypatch.setattr(
         cl, "load_active_policies", lambda: [{"lesson_id": POLICY_ROW["lesson_id"]}]
     )
@@ -155,11 +158,13 @@ def test_range_stale_policy_is_reported_admission_only(monkeypatch):
         {
             "lesson_id": "lesson-test-range-stale",
             "error_class": "RANGE_STALE_AT_MINT",
-            "status": "INSTRUMENT_MISSING",
+            "status": "ENFORCED_AT_MINT",
         }
     ]
+    # policy_applied stays False: enforcement is explicit at mint (the instrument
+    # clamps the prediction), never a silent application to the calibration audit.
     assert state["policy_applied"] is False
-    assert "ADMISSION_ONLY" in state["policy_note"]
+    assert "registered for mint-time enforcement" in state["policy_note"]
 
 
 def test_unregistered_error_class_is_named_not_assumed_enforced(monkeypatch):

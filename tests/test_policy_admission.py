@@ -161,9 +161,11 @@ def test_policy_state_records_admission_without_claiming_application(monkeypatch
     )
 
     assert state["policy_active_ids"] == ["lesson-test-range-stale"]
-    assert state["policy_applied"] is False, "admission is not enforcement"
+    # Admission is not SILENT enforcement. The instrument enforces explicitly at
+    # mint (consequence-gap closure 2026-11-30), so the audit guard stays False.
+    assert state["policy_applied"] is False, "admission is not silent enforcement"
     assert "ADMITTED to POLICY" in state["policy_note"]
-    assert "ADMISSION_ONLY" in state["policy_note"], "no instrument, said plainly"
+    assert "registered for mint-time enforcement" in state["policy_note"], "instrument registered, said plainly"
     assert lc.CRITERION_3_DROPPED in state["policy_note"], "dropped criterion still named"
 
 
