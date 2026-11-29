@@ -29,7 +29,9 @@ from chron.chron_learn import (
     get_candidates,
     load_insufficient,
     lesson_health,
+    load_active_policies,
     promote_lesson,
+    retire_policy,
 )
 from chron.chron_prediction import get_verified, compute_calibration, save_calibration
 from chron.chron_store import get_store
@@ -273,6 +275,7 @@ def arrow_memory_to_policy(dry_run: bool = False) -> dict:
 
     written = 0
     admitted: list[str] = []
+    retired: list[str] = []
     if not dry_run:
         written = _write_policy_candidates(promoted)
         # The ledger row is a PROPOSAL; the status row is the ADMISSION. Before
@@ -291,6 +294,21 @@ def arrow_memory_to_policy(dry_run: bool = False) -> dict:
             if row is not None:
                 admitted.append(p["lesson_id"])
 
+        # Admission is revocable on evidence, or one good measurement becomes
+        # permanent institutional policy. Every active policy is re-judged by
+        # the same gate that admitted it; a regression retires it.
+        for policy in load_active_policies():
+            assessment = _evaluate_promotion(policy)
+            if assessment["eligible"]:
+                continue
+            row = retire_policy(
+                policy["lesson_id"],
+                reason=assessment.get("reason") or "no longer meets the gate",
+                evidence=assessment.get("criteria") or {},
+            )
+            if row is not None:
+                retired.append(policy["lesson_id"])
+
     result = {
         "arrow": "MEMORY → POLICY",
         "timestamp": _now_iso(),
@@ -300,6 +318,7 @@ def arrow_memory_to_policy(dry_run: bool = False) -> dict:
         "held": len(held),
         "policy_candidates_written": written,
         "policy_status_admitted": admitted,
+        "policy_status_retired": retired,
         "policy_candidates_unique_total": (
             policy_candidates_unique_total() if not dry_run else None
         ),

@@ -46,7 +46,35 @@ PREDICTIONS_FILE = Path("/root/chron/data/predictions.jsonl")
 CALIBRATION_FILE = Path("/root/chron/data/calibration.json")
 
 
-def policy_gate_note(active_policy_ids: list[str] | None = None) -> str:
+# ── POLICY ENFORCEMENT REGISTRY ──────────────────────────────────────────────
+# Admission is not enforcement. A policy can only change behaviour where an
+# instrument exists that can answer its precondition at the point the claim is
+# made. This registry names, per error class, whether that instrument is present,
+# so an admitted-but-unenforceable policy is reported as ADMISSION_ONLY instead
+# of being silently counted as a rule.
+#
+# RANGE_STALE_AT_MINT stays INSTRUMENT_MISSING deliberately. Measured 2026-11-30:
+# 49 of 51 sub-predictions carry a `threshold`, but `threshold` is written as
+# True by the falsifier gate for boolean claims, so it cannot identify the
+# subject. Every one of the 28 future threshold claims is a non-market claim
+# ("LHDN will not extend SVDP", "arifOS revenue > RM0", personal predictions) —
+# a shape-only gate would refuse all 28 and still not see the real failure mode,
+# a market level copied stale. A false gate is worse than an honest gap.
+POLICY_ENFORCEMENT: dict[str, dict] = {
+    "RANGE_STALE_AT_MINT": {
+        "status": "INSTRUMENT_MISSING",
+        "requires": (
+            "a spot-check of the live level recorded in evidence_snapshot at mint, "
+            "plus a subject classifier that can tell a market range from a boolean claim"
+        ),
+    },
+}
+
+
+def policy_gate_note(
+    active_policy_ids: list[str] | None = None,
+    enforcement: list[dict] | None = None,
+) -> str:
     """Explanatory text for the promotion gate, DERIVED from the live gate.
 
     WHY THIS FUNCTION EXISTS (2026-11-16): this note used to be a static string
@@ -64,12 +92,23 @@ def policy_gate_note(active_policy_ids: list[str] | None = None) -> str:
     it is not enforcement, and the note says so rather than implying an effect.
     """
     active = sorted(active_policy_ids or [])
-    admission = (
-        f"{len(active)} lesson(s) ADMITTED to POLICY ({', '.join(active)}); "
-        "admission is not enforcement — no routing path reads POLICY status. "
-        if active
-        else ""
+    unenforced = sorted(
+        e.get("lesson_id")
+        for e in (enforcement or [])
+        if e.get("status") != "ENFORCED_AT_MINT"
     )
+    admission = ""
+    if active:
+        admission = (
+            f"{len(active)} lesson(s) ADMITTED to POLICY ({', '.join(active)}); "
+            "admission is not enforcement — "
+        )
+        admission += (
+            f"{len(unenforced)} ADMISSION_ONLY, no instrument answers their "
+            f"precondition at mint ({', '.join(unenforced)}). "
+            if unenforced
+            else "all registered for mint-time enforcement. "
+        )
     try:
         try:
             from chron.chron_loop_close import (
@@ -99,25 +138,45 @@ def policy_gate_note(active_policy_ids: list[str] | None = None) -> str:
         )
 
 
-def _policy_state() -> dict:
+def _policy_state(lessons: list[dict] | None = None) -> dict:
     """What the policy store says at mint time — read and recorded, never applied.
 
     `policy_applied` stays False on purpose: admission of a lesson to POLICY is
     not enforcement, and a claim otherwise would be exactly the silent-policy
-    application tests/test_calibration_loop.py forbids. What this does provide is
-    the audit trail an enforcement wire will need — which policies existed at the
-    moment a claim was minted.
+    application tests/test_calibration_loop.py forbids. What this DOES provide is
+    the honest status per policy — ENFORCED_AT_MINT only where a registered
+    instrument exists — plus the audit trail an enforcement wire will need.
     """
     try:
         from chron.chron_learn import load_active_policies
 
-        active_ids = [l.get("lesson_id") for l in load_active_policies()]
+        active = load_active_policies()
     except Exception:  # noqa: BLE001 - never block generation on a read
-        active_ids = []
+        active = []
+    if lessons is None:
+        lessons = _load_lessons_for_generation()
+    by_id = {l.get("lesson_id"): l for l in lessons}
+    enforcement = []
+    for policy in active:
+        lesson_id = policy.get("lesson_id")
+        error_class = str(
+            (by_id.get(lesson_id) or policy).get("error_type") or ""
+        ).upper()
+        enforcement.append(
+            {
+                "lesson_id": lesson_id,
+                "error_class": error_class or None,
+                "status": POLICY_ENFORCEMENT.get(error_class, {}).get(
+                    "status", "UNREGISTERED"
+                ),
+            }
+        )
+    active_ids = [p.get("lesson_id") for p in active]
     return {
         "policy_active_ids": active_ids,
+        "policy_enforcement": enforcement,
         "policy_applied": False,
-        "policy_note": policy_gate_note(active_ids),
+        "policy_note": policy_gate_note(active_ids, enforcement),
     }
 
 
@@ -1459,7 +1518,7 @@ def generate_from_chron_events(actor: Optional[str] = None) -> list[dict]:
         # its own blindness. It is carried for audit and explicitly NOT applied.
         # Admission is not application: policy_applied stays False until an
         # enforcement wire exists — the invariant test_calibration_loop pins.
-        **_policy_state(),
+        **_policy_state(lessons),
     }
 
     # Track existing source_ids to avoid duplicates (by event id + claim hash)

@@ -556,6 +556,48 @@ def promote_lesson(
     return row
 
 
+def retire_policy(
+    lesson_id: str,
+    *,
+    reason: str,
+    evidence: Optional[dict] = None,
+    retired_by: str = "chron-loop-closer",
+) -> Optional[dict]:
+    """WITHDRAW an admitted policy by appending a SUPERSEDED row.
+
+    The counterpart of promote_lesson, and the reason it exists: a gate that can
+    only admit is not a gate. Measured 2026-11-30 — `lesson-assumption_error-13`
+    was promoted to the candidate ledger while its measured effect was IMPROVED
+    and it now measures NOT_IMPROVED, yet nothing in the organ could withdraw a
+    policy on that evidence. One good measurement would have become permanent
+    institutional policy.
+
+    Fail closed: returns None unless the row exists and is currently POLICY.
+
+    Retirement is terminal for this row. Re-admission requires a fresh lesson
+    with a fresh fingerprint — i.e. a new observation, not the same one
+    re-litigated — which is what stops a policy flapping in and out on a single
+    noisy measurement.
+    """
+    current = next((l for l in load_lessons() if l.get("lesson_id") == lesson_id), None)
+    if current is None:
+        return None
+    if str(current.get("status") or "").upper() != "POLICY":
+        return None
+    row = {
+        **current,
+        "status": "SUPERSEDED",
+        "supersedes_status": current.get("status"),
+        "retired_at": _now_iso(),
+        "retired_by": retired_by,
+        "retirement_reason": reason,
+        "retirement_evidence": evidence or {},
+        "promotion_eligible": False,
+    }
+    _save_lessons([row])
+    return row
+
+
 # ───────────────────────── CLI ─────────────────────────
 
 

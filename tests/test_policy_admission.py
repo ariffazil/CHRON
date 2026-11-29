@@ -151,11 +151,19 @@ def test_policy_state_records_admission_without_claiming_application(monkeypatch
     monkeypatch.setattr(
         cl, "load_active_policies", lambda: [{"lesson_id": "lesson-test-range-stale"}]
     )
-    state = _policy_state()
+    state = _policy_state(
+        lessons=[
+            {
+                "lesson_id": "lesson-test-range-stale",
+                "error_type": "RANGE_STALE_AT_MINT",
+            }
+        ]
+    )
 
     assert state["policy_active_ids"] == ["lesson-test-range-stale"]
     assert state["policy_applied"] is False, "admission is not enforcement"
     assert "ADMITTED to POLICY" in state["policy_note"]
+    assert "ADMISSION_ONLY" in state["policy_note"], "no instrument, said plainly"
     assert lc.CRITERION_3_DROPPED in state["policy_note"], "dropped criterion still named"
 
 
