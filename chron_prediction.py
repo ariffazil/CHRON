@@ -46,7 +46,7 @@ PREDICTIONS_FILE = Path("/root/chron/data/predictions.jsonl")
 CALIBRATION_FILE = Path("/root/chron/data/calibration.json")
 
 
-def policy_gate_note() -> str:
+def policy_gate_note(active_policy_ids: list[str] | None = None) -> str:
     """Explanatory text for the promotion gate, DERIVED from the live gate.
 
     WHY THIS FUNCTION EXISTS (2026-11-16): this note used to be a static string
@@ -58,7 +58,18 @@ def policy_gate_note() -> str:
     same policy. The text is now computed from the gate's own constants; if the
     gate changes, the explanation follows, and on import failure it degrades to
     a conservative statement that names no dead criterion.
+
+    ADMISSION (2026-11-30): when lessons have been admitted to POLICY, their ids
+    are named ahead of the criterion text. Admission records the gate's verdict;
+    it is not enforcement, and the note says so rather than implying an effect.
     """
+    active = sorted(active_policy_ids or [])
+    admission = (
+        f"{len(active)} lesson(s) ADMITTED to POLICY ({', '.join(active)}); "
+        "admission is not enforcement — no routing path reads POLICY status. "
+        if active
+        else ""
+    )
     try:
         try:
             from chron.chron_loop_close import (
@@ -72,7 +83,7 @@ def policy_gate_note() -> str:
                 CRITERION_MIN_AFTER_OUTCOMES,
                 CRITERION_3_DROPPED,
             )
-        return (
+        return admission + (
             "no lesson is applied as policy: promotion requires recurrence >= "
             f"{CRITERION_RECURRENCE_MIN} decisive INCORRECT outcomes in one error "
             "class AND a measured fall in that class's share over >= "
@@ -81,11 +92,33 @@ def policy_gate_note() -> str:
             "blind (UNKNOWN-class) lessons are diagnostics, not rules"
         )
     except Exception:  # pragma: no cover - defensive: never block generation
-        return (
+        return admission + (
             "no lesson is applied as policy: promotion requires recurrence and a "
             "measured effect; external validation is not a criterion; blind "
             "(UNKNOWN-class) lessons are diagnostics, not rules"
         )
+
+
+def _policy_state() -> dict:
+    """What the policy store says at mint time — read and recorded, never applied.
+
+    `policy_applied` stays False on purpose: admission of a lesson to POLICY is
+    not enforcement, and a claim otherwise would be exactly the silent-policy
+    application tests/test_calibration_loop.py forbids. What this does provide is
+    the audit trail an enforcement wire will need — which policies existed at the
+    moment a claim was minted.
+    """
+    try:
+        from chron.chron_learn import load_active_policies
+
+        active_ids = [l.get("lesson_id") for l in load_active_policies()]
+    except Exception:  # noqa: BLE001 - never block generation on a read
+        active_ids = []
+    return {
+        "policy_active_ids": active_ids,
+        "policy_applied": False,
+        "policy_note": policy_gate_note(active_ids),
+    }
 
 
 def _emit_ariflow_predict(pred: dict) -> None:
@@ -1424,10 +1457,9 @@ def generate_from_chron_events(actor: Optional[str] = None) -> list[dict]:
         ],
         # An UNKNOWN-class lesson ("Investigate root cause") is the loop reporting
         # its own blindness. It is carried for audit and explicitly NOT applied.
-        "policy_applied": False,
-        # Derived, never static — see policy_gate_note(). A dead criterion in
-        # this string is governance misrepresentation.
-        "policy_note": policy_gate_note(),
+        # Admission is not application: policy_applied stays False until an
+        # enforcement wire exists — the invariant test_calibration_loop pins.
+        **_policy_state(),
     }
 
     # Track existing source_ids to avoid duplicates (by event id + claim hash)

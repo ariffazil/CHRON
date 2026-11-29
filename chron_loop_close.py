@@ -29,6 +29,7 @@ from chron.chron_learn import (
     get_candidates,
     load_insufficient,
     lesson_health,
+    promote_lesson,
 )
 from chron.chron_prediction import get_verified, compute_calibration, save_calibration
 from chron.chron_store import get_store
@@ -271,8 +272,24 @@ def arrow_memory_to_policy(dry_run: bool = False) -> dict:
             held.append(promotion_result)
 
     written = 0
+    admitted: list[str] = []
     if not dry_run:
         written = _write_policy_candidates(promoted)
+        # The ledger row is a PROPOSAL; the status row is the ADMISSION. Before
+        # 2026-11-30 only the proposal landed: policy_candidates.jsonl had no
+        # reader anywhere in the organ, nothing ever wrote status POLICY, and
+        # load_active_policies() was therefore structurally dead — its docstring
+        # even justified the emptiness with a criterion dropped in 2026-09-21.
+        for p in promoted:
+            row = promote_lesson(
+                p["lesson_id"],
+                candidate_id=f"polcand-{p['lesson_id']}",
+                criteria=p["criteria"],
+                promoted_by="chron-loop-closer",
+                admission_evidence=p["criteria"].get("measured_effect") or {},
+            )
+            if row is not None:
+                admitted.append(p["lesson_id"])
 
     result = {
         "arrow": "MEMORY → POLICY",
@@ -282,6 +299,7 @@ def arrow_memory_to_policy(dry_run: bool = False) -> dict:
         "promoted": len(promoted),
         "held": len(held),
         "policy_candidates_written": written,
+        "policy_status_admitted": admitted,
         "policy_candidates_unique_total": (
             policy_candidates_unique_total() if not dry_run else None
         ),

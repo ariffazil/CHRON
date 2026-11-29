@@ -194,11 +194,19 @@ def lesson_health() -> dict:
 
 
 def load_active_policies() -> list[dict]:
-    """Lessons that may legitimately act as policy right now.
+    """Lessons ADMITTED to POLICY status right now.
 
-    Empty is the honest answer at present: promotion additionally requires
-    external validation (chron_loop_close._evaluate_promotion), which is not
-    implemented, so nothing has reached status POLICY.
+    Admission is the loop-closer's two live criteria: recurrence >= 2 in one
+    error class AND a measured fall in that class's share afterwards
+    (chron_loop_close._evaluate_promotion). Criterion 3 (external_validation)
+    was DROPPED on 2026-09-21 and is not a criterion — an earlier version of this
+    very docstring named it anyway, the same governance misrepresentation
+    policy_gate_note() exists to prevent.
+
+    Empty is a legitimate answer: no candidate may have met both criteria yet.
+
+    Admission is NOT enforcement. As of 2026-11-30 no routing path reads POLICY
+    status; this list records the gate's verdict, not a behaviour change.
     """
     return [
         l
@@ -499,6 +507,50 @@ def supersede_lesson(
             "records the classifier's blindness rather than a rule; it is retained "
             "as evidence and superseded as a lesson"
         ),
+    }
+    _save_lessons([row])
+    return row
+
+
+def promote_lesson(
+    lesson_id: str,
+    *,
+    candidate_id: str,
+    criteria: dict,
+    promoted_by: str,
+    admission_evidence: Optional[dict] = None,
+) -> Optional[dict]:
+    """ADMIT a candidate lesson to POLICY by APPENDING a later row.
+
+    The same append-only idiom as supersede_lesson: the CANDIDATE row stays in
+    the ledger as evidence of what was proposed, and load_lessons() takes the
+    later status. Never rewrites.
+
+    Fail closed — returns None and writes nothing unless the row exists, is
+    still CANDIDATE, and is actionable. Admission is not enforcement: no routing
+    path reads POLICY status, so this grants visibility, never authority over
+    doctrine.
+
+    The fingerprint is preserved deliberately, so extract_lessons() still
+    recognises this row and cannot resurrect it as a fresh CANDIDATE.
+    """
+    current = next((l for l in load_lessons() if l.get("lesson_id") == lesson_id), None)
+    if current is None:
+        return None
+    if str(current.get("status") or "").upper() != "CANDIDATE":
+        return None
+    if not is_actionable_lesson(current):
+        return None
+    row = {
+        **current,
+        "status": "POLICY",
+        "supersedes_status": current.get("status"),
+        "promoted_at": _now_iso(),
+        "promoted_by": promoted_by,
+        "policy_candidate_id": candidate_id,
+        "admission_criteria": criteria,
+        "admission_evidence": admission_evidence or {},
+        "promotion_eligible": True,
     }
     _save_lessons([row])
     return row
