@@ -718,6 +718,33 @@ def _refresh_bl02_calibration() -> dict:
 # ───────────────────── LESSON → ACCEPTANCE-TEST UPTAKE ─────────────────────
 
 
+# ── UPTAKE STEP BUDGET ───────────────────────────────────────────────────────
+# chron-loop-closer.service gives the WHOLE loop TimeoutStartUSec=3min (180 s).
+# The consumer's --timeout defaults to 300 s and applies PER COMMAND inside a
+# loop over every binding, so before 2026-11-30 one acceptance command could
+# outlive the entire unit. That matters because systemd's timeout is not
+# best-effort: it kills the closer mid-run and loses every later arrow, while the
+# step itself is written to degrade to a WARNING. The bound belongs here, at the
+# call site that knows it is running inside a unit — not in the unit file
+# (configuration) and not in the consumer (it cannot know its caller's budget).
+#
+# 90 s leaves the rest of the loop 90 s of the unit's 180 s. Keep this below the
+# unit value: tests/test_uptake_timeout_budget.py fails if the unit shrinks.
+LOOP_UNIT_TIMEOUT_S = 180
+UPTAKE_STEP_BUDGET_S = 90
+UPTAKE_MIN_PER_COMMAND_S = 10
+
+
+def _uptake_per_command_timeout(bindings: int) -> int:
+    """Per-command timeout that fits the step budget, floored so a command can run.
+
+    The floor can let the *sum* exceed the budget when there are many bindings;
+    the subprocess timeout in _run_lesson_uptake is the hard ceiling for that
+    case, so the step as a whole never outlives its budget.
+    """
+    return max(UPTAKE_MIN_PER_COMMAND_S, UPTAKE_STEP_BUDGET_S // max(1, int(bindings)))
+
+
 def _run_lesson_uptake() -> dict:
     """Run the lesson→acceptance-test uptake consumer (lesson_uptake.py run).
 
@@ -738,9 +765,36 @@ def _run_lesson_uptake() -> dict:
     """
     from chron import lesson_uptake as uptake
 
+    import subprocess
+    import sys
+
     exec_path = uptake.DEFAULT_EXECUTIONS
     before = len(uptake._read_jsonl(exec_path))
-    rc = uptake.main(["run"])
+    n_bindings = len(uptake._read_jsonl(uptake.DEFAULT_BINDINGS))
+    per_command = _uptake_per_command_timeout(n_bindings)
+
+    timed_out = False
+    rc = 1
+    try:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(Path(uptake.__file__)),
+                "run",
+                "--timeout",
+                str(per_command),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=UPTAKE_STEP_BUDGET_S,
+        )
+        rc = proc.returncode
+    except subprocess.TimeoutExpired:
+        # The step's own ceiling fired. Record it rather than let systemd's
+        # 180 s kill take the closer and every later arrow with it.
+        rc = 124
+        timed_out = True
+
     after_rows = uptake._read_jsonl(exec_path)
     after = len(after_rows)
     new_rows = after_rows[before:] if after >= before else []
@@ -750,6 +804,10 @@ def _run_lesson_uptake() -> dict:
         "consumer": "lesson_uptake.py run (ARIF auth 2026-11-02, p1 §12D)",
         "schedule": "chron-loop-closer.timer (existing, daily 07:15 MYT) — no new cron",
         "exit_code": rc,
+        "bindings": n_bindings,
+        "per_command_timeout_s": per_command,
+        "step_budget_s": UPTAKE_STEP_BUDGET_S,
+        "timed_out": timed_out,
         "executions_before": before,
         "executions_after": after,
         "executions_new": after - before,
