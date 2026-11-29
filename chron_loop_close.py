@@ -715,6 +715,69 @@ def _refresh_bl02_calibration() -> dict:
     }
 
 
+# ───────────────────── LESSON → ACCEPTANCE-TEST UPTAKE ─────────────────────
+
+
+def _run_lesson_uptake() -> dict:
+    """Run the lesson→acceptance-test uptake consumer (lesson_uptake.py run).
+
+    Wired 2026-11-30 on "sah — wire lesson_uptake into loop closer". Mirror of
+    the BL02 producer fix above: lesson_uptake.py (ARIF authorisation 2026-11-02,
+    p1 §12D) existed but no cron/timer ran it, so the producer minted policy
+    candidates daily while the uptake proof never executed. This joins the
+    EXISTING chron-loop-closer.timer (daily 07:15 MYT) — no new cron, no new
+    timer (event-driven-first doctrine, F13 2026-09-20).
+
+    Contract preserved (lesson_uptake.py docstring): a passing command is a TEST
+    RESULT, never a human acceptance and never a lesson verdict; human_acceptance
+    stays null until the sovereign fills it; no lesson is closed/mutated/promoted;
+    policy_applied stays False. Append-only to lesson_acceptance_executions.jsonl.
+
+    The delta is measured before/after, not trusted from the consumer's self-report
+    (same discipline as the episode delta in run_full_loop).
+    """
+    from chron import lesson_uptake as uptake
+
+    exec_path = uptake.DEFAULT_EXECUTIONS
+    before = len(uptake._read_jsonl(exec_path))
+    rc = uptake.main(["run"])
+    after_rows = uptake._read_jsonl(exec_path)
+    after = len(after_rows)
+    new_rows = after_rows[before:] if after >= before else []
+    passed = sum(1 for r in new_rows if r.get("command_success"))
+    return {
+        "arrow": "LESSON → ACCEPTANCE TEST (uptake witness)",
+        "consumer": "lesson_uptake.py run (ARIF auth 2026-11-02, p1 §12D)",
+        "schedule": "chron-loop-closer.timer (existing, daily 07:15 MYT) — no new cron",
+        "exit_code": rc,
+        "executions_before": before,
+        "executions_after": after,
+        "executions_new": after - before,
+        "tests_passed": passed,
+        "tests_failed": (after - before) - passed,
+        # TEST RESULT only — never a lesson verdict, never enforcement.
+        "human_acceptance": None,
+        "lesson_mutated": False,
+        "error": None,
+    }
+
+
+def _lesson_uptake_step(dry_run: bool) -> dict:
+    """Best-effort uptake witness step. Failure → WARNINGS, never a loop error.
+
+    A dry pass writes nothing (the consumer appends execution rows), so it is
+    skipped exactly like the BL02 producer step.
+    """
+    arrow = "LESSON → ACCEPTANCE TEST (uptake witness)"
+    if dry_run:
+        return {"arrow": arrow, "status": "SKIPPED_DRY_RUN", "error": None}
+    up = _run_step("lesson_uptake", _run_lesson_uptake)
+    if not up["ok"]:
+        WARNINGS.append({"step": "lesson_uptake", "warning": up["error"]})
+        return {"arrow": arrow, "status": "ERROR", "error": up["error"]}
+    return up["result"]
+
+
 # ───────────────────────── FULL LOOP ─────────────────────────
 
 
@@ -830,6 +893,12 @@ def run_full_loop(dry_run: bool = False) -> dict:
         else:
             result["arrows"]["bl02_calibration"] = bl02["result"]
 
+    # Lesson→acceptance-test uptake consumer — wired 2026-11-30 on "sah — wire
+    # lesson_uptake into loop closer". The consumer existed but was unscheduled;
+    # it now joins the existing 07:15 closer (no new cron). Best-effort witness:
+    # a TEST RESULT, never a lesson verdict and never enforcement.
+    result["arrows"]["lesson_uptake"] = _lesson_uptake_step(dry_run)
+
     result["completed_at"] = _now_iso()
 
     # ── DELTA: what changed because of this run ──
@@ -858,6 +927,11 @@ def run_full_loop(dry_run: bool = False) -> dict:
         # Excluded from the ACTIVE test below — a nonzero count is a property of
         # the store, not something this run did. None means the step did not run.
         "bl02_routable_actors": (bl02r.get("after") or {}).get("routable_actors"),
+        # A change: new acceptance-test witness rows this run produced (0 on a
+        # dry pass or if the uptake step errored — neither carries the key).
+        "uptake_executions_new": result["arrows"].get("lesson_uptake", {}).get(
+            "executions_new", 0
+        ),
     }
 
     # ── STATE: what is true after this run ──
