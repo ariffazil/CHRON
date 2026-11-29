@@ -50,6 +50,7 @@ from chron.chron_prediction import (
     save_calibration,
     load_predictions,
     generate_from_chron_events,
+    resolve_caller_actor,
     resolved_ids,
     _canonical_verdict,
     _DECISIVE,
@@ -1612,6 +1613,7 @@ def chron_create_event(
     falsifier: str = "",
     verifier: str = "",
     claim: str = "",
+    actor: str = "",
 ) -> dict:
     """Create a new event in chron_events.json — plant a temporal stake.
 
@@ -1648,8 +1650,12 @@ def chron_create_event(
             coarser than the freshness window.
         max_delivery_delay_hours: Maximum allowed delay between event and
             delivery (default 24). A job whose cadence exceeds this is flagged.
+        actor: The lane filing this event. Resolved to a registered lane root
+            and stored as `created_by` so predictions minted from it stay
+            attributable. An unrecognised actor is NOT invented into the
+            record — the raw request is kept in `requested_actor`.
     """
-    chron_events_path = Path("/root/chron/chron_events.json")
+    chron_events_path = CHRON_EVENTS_STORE
     if not chron_events_path.exists():
         return {"error": "chron_events.json not found", "query_time": _now_iso()}
 
@@ -1712,6 +1718,17 @@ def chron_create_event(
         "detection_cadence": detection_cadence,
         "max_delivery_delay_hours": max_delivery_delay_hours,
     }
+    # Own the claim before it leaves the door. An event with no author mints a
+    # prediction with no author, and per-actor calibration cannot arm a routing
+    # penalty for a lane it never saw: measured 2026-11-30, 0 of 202 events
+    # carried an owner and BL12 held routable_actors=0. Fail closed — an
+    # unrecognised actor is not invented into the record, the raw request is
+    # kept instead (mirrors resolve_caller_actor's contract).
+    resolved_actor = resolve_caller_actor(actor) if actor else None
+    if resolved_actor:
+        new_event["created_by"] = resolved_actor
+    if actor:
+        new_event["requested_actor"] = actor
     if occurred_at:
         new_event["occurred_at"] = occurred_at
 
@@ -1781,6 +1798,7 @@ def chron_create_event(
         "title": title,
         "target_date": target_date,
         "amplitude": new_event.get("amplitude"),
+        "created_by": new_event.get("created_by"),
         "total_events": len(events),
         "query_time": _now_iso(),
     }

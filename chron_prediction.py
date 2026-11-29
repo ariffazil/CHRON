@@ -1363,6 +1363,26 @@ def resolve_caller_actor(actor: Optional[str]) -> Optional[str]:
     return None
 
 
+def _event_author(event: dict, actor: Optional[str]) -> str:
+    """Who authored a claim minted from this event.
+
+    Precedence frozen where it already worked: an explicit pass-level actor
+    wins, then the event's own creator, then the module path. The event hop did
+    not exist before 2026-11-30 — the intake door took no author at all — so an
+    event filed by a named lane produced an UNATTRIBUTED prediction, and
+    per-actor calibration could never accumulate a routable actor for BL12.
+
+    Fail closed at every hop: resolve_caller_actor returns None for anything
+    unregistered, including audience tokens like "arif", which name whose
+    business a claim is rather than who asserted it.
+    """
+    return (
+        resolve_caller_actor(actor)
+        or resolve_caller_actor(event.get("created_by"))
+        or "chron_prediction.generate_from_chron_events"
+    )
+
+
 def generate_from_chron_events(actor: Optional[str] = None) -> list[dict]:
     """Generate falsifiable predictions from chron_events.json.
 
@@ -1498,10 +1518,7 @@ def generate_from_chron_events(actor: Optional[str] = None) -> list[dict]:
                     source_refs=source_refs,
                     success_rule=success_rule,
                     falsification_rule=falsification_rule,
-                    created_by=(
-                        resolve_caller_actor(actor)
-                        or "chron_prediction.generate_from_chron_events"
-                    ),
+                    created_by=_event_author(event, actor),
                     provenance_module="chron_prediction.generate_from_chron_events",
                     requested_actor=actor or None,
                     trigger="manual_generate",
@@ -1578,10 +1595,7 @@ def generate_from_chron_events(actor: Optional[str] = None) -> list[dict]:
             source_refs=[event.get("source", "")] if event.get("source") else [],
             success_rule=f"Event '{title}' occurs by {target_date_str}",
             falsification_rule=f"Event '{title}' does not occur by {target_date_str}",
-            created_by=(
-                resolve_caller_actor(actor)
-                or "chron_prediction.generate_from_chron_events"
-            ),
+            created_by=_event_author(event, actor),
             provenance_module="chron_prediction.generate_from_chron_events",
             requested_actor=actor or None,
             trigger="manual_generate",
