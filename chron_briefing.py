@@ -50,6 +50,12 @@ def _load_json(path: Path) -> dict:
         return {}
 
 
+def _human_verify_backlog():
+    q = _load_jsonl(Path("/root/chron/data/human_verify_queue.jsonl"))
+    return {"overdue": len(q), "oldest_days": max([r.get("age_days") or 0 for r in q] or [0]),
+            "top": [r.get("prediction_id") for r in sorted(q, key=lambda r: -(r.get("age_days") or 0))[:3]]}
+
+
 def generate_briefing() -> dict[str, Any]:
     """Generate the chron_briefing object from live CHRON data."""
     now = datetime.now(timezone.utc)
@@ -150,6 +156,7 @@ def generate_briefing() -> dict[str, Any]:
             }
             for p in recent_loops
         ],
+        "human_verify_backlog": _human_verify_backlog(),
         "spine_status": {
             "pass": 8,
             "fail": 0,
