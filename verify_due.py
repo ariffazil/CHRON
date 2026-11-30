@@ -174,6 +174,57 @@ def extract_price_from_wealth(result, price_keys=("price", "last", "close", "cur
     return None
 
 
+HUMAN_QUEUE = "/root/chron/data/human_verify_queue.jsonl"
+
+
+def _queue_human_verification(pred, pid, claim):
+    """Give the human-witness backlog a durable queue with an age and an ask.
+
+    WHY (2026-11-30): the skip branch already escalated to verify_log.txt, but
+    nothing reads that file, so 205 of 207 ACTIVE predictions (HUMAN_WITNESS /
+    arif-audience, minted legitimately by bind-before-attention) aged in silence
+    from 2026-09-23 while the promoter waited for decisive outcomes it could
+    never see. A skip is not an escalation unless something consumes it.
+    Idempotent by prediction_id so a daily run does not duplicate rows.
+    """
+    try:
+        seen = set()
+        try:
+            with open(HUMAN_QUEUE) as fh:
+                for line in fh:
+                    line = line.strip()
+                    if line:
+                        try:
+                            seen.add(json.loads(line).get("prediction_id"))
+                        except Exception:
+                            pass
+        except FileNotFoundError:
+            pass
+        if pid in seen:
+            return
+        now = datetime.now(MYT)
+        verify_at = pred.get("verify_at") or ""
+        age_days = None
+        try:
+            age_days = (now - datetime.fromisoformat(str(verify_at))).days
+        except Exception:
+            pass
+        record = {
+            "prediction_id": pid,
+            "claim": claim,
+            "verify_at": verify_at,
+            "age_days": age_days,
+            "binding": pred.get("binding") or "NO_MACHINE_PROBE",
+            "evidence_ask": pred.get("verifier_method") or pred.get("success_rule") or "",
+            "queued_at": now.isoformat(),
+            "closer": "agent_follow_up",
+        }
+        with open(HUMAN_QUEUE, "a") as fh:
+            fh.write(json.dumps(record, default=str) + "\n")
+    except Exception:
+        pass
+
+
 def log_entry(entry):
     """Append to verification log."""
     entry["logged_at"] = datetime.now(MYT).isoformat()
@@ -259,6 +310,7 @@ def main():
         verifier_fn = verifier_entry[0] if verifier_entry else None
 
         if verifier_fn is None:
+            _queue_human_verification(pred, pid, claim)
             log_entry({"event": "skip", "prediction_id": pid, "reason": "no_automated_verifier", "claim": claim})
             print(f"  SKIP {pid}: no automated verifier — needs agent follow-up")
             skipped += 1
