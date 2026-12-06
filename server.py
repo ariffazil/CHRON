@@ -2178,7 +2178,7 @@ async def health(request):
     from starlette.responses import JSONResponse
 
     _now = _time.time()
-    if _HEALTH_CACHE["payload"] is None or _now - _HEALTH_CACHE["ts"] > 60.0:
+    if _HEALTH_CACHE["payload"] is None or _now - _HEALTH_CACHE["ts"] > 180.0:
         store = get_store()
         preds = load_predictions()
         calibration = compute_calibration()
@@ -2215,7 +2215,9 @@ async def health(request):
                 "total_verified": calibration.get("total", 0),
                 "accuracy": calibration.get("accuracy"),
                 "mean_brier": calibration.get("mean_brier"),
-                # D4-PATCH-2026-10-07: surface Wilson CI + quality at /health.
+                "skill_vs_chance": calibration.get("skill_vs_chance"),
+                # D4-PATCH-2026-10-07 + RSI-2026-12-06: separate sample_sufficiency from skill_vs_chance.
+                "sample_sufficiency": calibration.get("sample_sufficiency", calibration.get("quality")),
                 "quality": calibration.get("quality"),
                 "accuracy_ci95": calibration.get("accuracy_ci95"),
                 "warnings": calibration.get("warnings", []),
@@ -2458,6 +2460,127 @@ def chron_time_now() -> dict:
             "not current time. It is intentionally frozen for prompt-cache stability."
         ),
     }
+
+
+# ───────────────────────── OBSERVATION SUBSTRATE (query_ + unk_) ─────────────────────────
+
+
+@mcp.tool()
+def chron_record_query(
+    target_digest: str,
+    operation: str,
+    parameters: dict | None = None,
+    authority_digest: str | None = None,
+    policy_digest: str | None = None,
+    tool_digest: str | None = None,
+    provider: str = "chron",
+    profile_digest: str = "v1",
+) -> dict:
+    """Record a deterministic Reality Coordinate (query_<sha256>) in CHRON.
+
+    Answers: 'Which reality slice produced this observation?'
+    Append-only JSONL in /root/chron/data/queries.jsonl.
+    """
+    from chron.chron_query import record_query
+
+    return record_query(
+        target_digest=target_digest,
+        operation=operation,
+        parameters=parameters,
+        authority_digest=authority_digest,
+        policy_digest=policy_digest,
+        tool_digest=tool_digest,
+        provider=provider,
+        profile_digest=profile_digest,
+    )
+
+
+@mcp.tool()
+def chron_lookup_query(
+    query_id: str | None = None,
+    target_digest: str | None = None,
+    operation: str | None = None,
+    limit: int = 50,
+) -> dict:
+    """Look up a recorded CHRON reality coordinate by query_id, or list by target/operation."""
+    from chron.chron_query import list_queries, lookup_query
+
+    if query_id:
+        row = lookup_query(query_id)
+        return {"found": row is not None, "query": row}
+    rows = list_queries(target_digest=target_digest, operation=operation, limit=limit)
+    return {"count": len(rows), "queries": rows}
+
+
+@mcp.tool()
+def chron_record_unknown(
+    domain: str,
+    question: str,
+    scope_digest: str | None = None,
+    severity: str = "medium",
+    supporting_evidence_ids: list[str] | None = None,
+    contradicting_evidence_ids: list[str] | None = None,
+    required_queries: list[str] | None = None,
+    required_evidence: list[str] | None = None,
+) -> dict:
+    """Open revision 1 of a durable temporal ResidualUnknown (unk_<sha256>) in CHRON."""
+    from chron.chron_unknown import record_unknown
+
+    return record_unknown(
+        domain=domain,
+        question=question,
+        scope_digest=scope_digest,
+        severity=severity,
+        supporting_evidence_ids=supporting_evidence_ids,
+        contradicting_evidence_ids=contradicting_evidence_ids,
+        required_queries=required_queries,
+        required_evidence=required_evidence,
+    )
+
+
+@mcp.tool()
+def chron_update_unknown(
+    unknown_id: str,
+    expected_revision: int,
+    status: str | None = None,
+    severity: str | None = None,
+    supporting_evidence_ids: list[str] | None = None,
+    contradicting_evidence_ids: list[str] | None = None,
+    required_queries: list[str] | None = None,
+    required_evidence: list[str] | None = None,
+    resolution: dict | None = None,
+) -> dict:
+    """Append a hash-chained revision to a CHRON ResidualUnknown.
+
+    Enforces expected_revision optimistic locking and requires ev_ IDs to close
+    a verified unknown.
+    """
+    from chron.chron_unknown import update_unknown
+
+    return update_unknown(
+        unknown_id=unknown_id,
+        expected_revision=expected_revision,
+        status=status,
+        severity=severity,
+        supporting_evidence_ids=supporting_evidence_ids,
+        contradicting_evidence_ids=contradicting_evidence_ids,
+        required_queries=required_queries,
+        required_evidence=required_evidence,
+        resolution=resolution,
+    )
+
+
+@mcp.tool()
+def chron_list_unknowns(
+    status: str | None = None,
+    domain: str | None = None,
+    severity: str | None = None,
+) -> dict:
+    """List current head revisions of CHRON ResidualUnknown objects."""
+    from chron.chron_unknown import list_unknowns
+
+    rows = list_unknowns(status=status, domain=domain, severity=severity)
+    return {"count": len(rows), "unknowns": rows}
 
 
 # ───────────────────────── MAIN ─────────────────────────

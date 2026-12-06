@@ -627,14 +627,28 @@ def compute_calibration_unified() -> dict:
         "mixed": effective["mixed"],
         "accuracy": effective["accuracy"],
         "mean_brier": effective["mean_brier"],
+        "skill_vs_chance": (
+            round((0.25 - effective["mean_brier"]) / 0.25, 4)
+            if isinstance(effective.get("mean_brier"), (int, float))
+            else None
+        ),
         # ── D4-PATCH-2026-10-07: Wilson CI + small-sample quality surface ──
         "accuracy_ci95": {
             "lower": round(ci_lo, 4),
             "upper": round(ci_hi, 4),
             "method": "wilson_score_95",
         },
-        "quality": quality,
-        "warnings": ss_warnings,
+        "sample_sufficiency": quality,
+        "quality": quality,  # legacy alias of sample_sufficiency (sample size only, not predictive skill)
+        "warnings": (
+            list(ss_warnings)
+            + (
+                ["skill_vs_chance < 0.20 (near coin-flip Brier=0.25); sample_sufficiency reflects n only, not skill"]
+                if isinstance(effective.get("mean_brier"), (int, float))
+                and ((0.25 - effective["mean_brier"]) / 0.25) < 0.20
+                else []
+            )
+        ),
         "by_error_type": by_error_type,
         "mean_confidence": mean_confidence,
         "bias": bias,
