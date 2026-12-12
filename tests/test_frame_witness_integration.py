@@ -62,12 +62,29 @@ def test_chron_time_now_shape():
 def test_chron_frame_witness_roundtrip_mock(tmp_path, monkeypatch):
     """Hermetic mock HTTP integration test for chron_frame_witness witness + results actions."""
     srv = _load_server_module()
+    import sys
     import chron.chron_frame as cf
     import chron.chron_query as cq
 
-    monkeypatch.setattr(cf, "CHRON_DATA", tmp_path)
-    monkeypatch.setattr(cq, "CHRON_DATA", tmp_path)
-    monkeypatch.setattr(cq, "QUERIES_FILE", tmp_path / "queries.jsonl")
+    for mod_name in ("chron_frame", "chron.chron_frame"):
+        if mod_name not in sys.modules:
+            try:
+                __import__(mod_name)
+            except ImportError:
+                pass
+        mod = sys.modules.get(mod_name)
+        if mod is not None:
+            monkeypatch.setattr(mod, "CHRON_DATA", tmp_path)
+    for mod_name in ("chron_query", "chron.chron_query"):
+        if mod_name not in sys.modules:
+            try:
+                __import__(mod_name)
+            except ImportError:
+                pass
+        mod = sys.modules.get(mod_name)
+        if mod is not None:
+            monkeypatch.setattr(mod, "CHRON_DATA", tmp_path)
+            monkeypatch.setattr(mod, "QUERIES_FILE", tmp_path / "queries.jsonl")
 
     responses = {
         "confirmed": {
