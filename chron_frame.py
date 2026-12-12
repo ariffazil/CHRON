@@ -13,10 +13,16 @@ DITEMPA BUKAN DIBERI ⚒️
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
+
+try:
+    from chron_query import compute_ev_id, compute_query_id, record_query
+except ImportError:
+    from chron.chron_query import compute_ev_id, compute_query_id, record_query
 
 FRAME_URL = "http://127.0.0.1:18085"
 CHRON_DATA = Path("/root/chron/data")
@@ -34,8 +40,10 @@ def request_witness(
     evidence: list[str],
     source: str = "chron",
     claim_id: str | None = None,
+    query_id: str | None = None,
+    query_context: dict[str, Any] | None = None,
 ) -> dict:
-    """Log a witness request for FRAME.
+    """Log a witness request for FRAME with a canonical query_id coordinate.
 
     This function ONLY writes the request row. The HTTP call to FRAME lives in
     server.chron_frame_witness; keeping the I/O boundary explicit prevents a
@@ -53,9 +61,24 @@ def request_witness(
     claim_id = (
         claim_id or f"frame-req-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')}"
     )
+    if not query_id:
+        ctx = query_context or {}
+        target_digest = ctx.get("target_digest") or hashlib.sha256(claim.encode("utf-8")).hexdigest()
+        qrec = record_query(
+            target_digest=target_digest,
+            provider=ctx.get("provider", source),
+            profile_digest=ctx.get("profile_digest", "chron-frame/v1"),
+            operation=ctx.get("operation", "request_witness"),
+            parameters=ctx.get("parameters") or {"evidence_count": len(evidence)},
+            authority_digest=ctx.get("authority_digest"),
+            policy_digest=ctx.get("policy_digest"),
+        )
+        query_id = qrec["query_id"]
+
     # Store the witness request
     request = {
         "claim_id": claim_id,
+        "query_id": query_id,
         "timestamp": _now_iso(),
         "claim": claim,
         "evidence": evidence,
@@ -106,6 +129,9 @@ def record_witness_result(
     confidence: float,
     claim_id: str | None = None,
     rows: list[dict] | None = None,
+    query_id: str | None = None,
+    ev_id: str | None = None,
+    coverage_status: str = "complete",
 ) -> dict:
     """Record a FRAME witness result (called by CHRON after FRAME responds).
 
@@ -113,8 +139,27 @@ def record_witness_result(
     enough: a CONFIRMED set can contain one CONTRADICTED row, and a reader must
     be able to see which claim carried the contradiction.
     """
+    if coverage_status not in ("complete", "partial", "unknown"):
+        raise ValueError(f"invalid coverage_status: {coverage_status}")
+    computed_ev = ev_id or compute_ev_id(
+        subject_digest=hashlib.sha256(claim.encode("utf-8")).hexdigest(),
+        provider="frame",
+        operation="witness_result",
+        payload={
+            "claim": claim,
+            "verdict": verdict,
+            "evidence_quality": evidence_quality,
+            "contradictions": contradictions,
+            "rows": rows or [],
+        },
+        query_id=query_id,
+        coverage_status=coverage_status,
+    )
     result = {
         "result_id": f"frame-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}",
+        "ev_id": computed_ev,
+        "query_id": query_id,
+        "coverage_status": coverage_status,
         "claim_id": claim_id,
         "status": "COMPLETED",
         "timestamp": _now_iso(),

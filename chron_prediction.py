@@ -382,16 +382,29 @@ def create_prediction(
         "trigger": trigger,
         "loop_id": loop_id,
         # ── Lifecycle (mutable until verified, then frozen) ──
-        # Bind-before-attention (2026-09-20): a claim with no machine probe
-        # and no explicit human-witness audience is UNBOUND, not ACTIVE.
-        # Cron cannot close a door that was never attached.
+        # Bind-before-attention (2026-09-20) + Admission control (2026-12-13):
+        # a claim with no machine probe is UNBOUND unless human-witness
+        # admission is explicitly approved (human_witness_approved=True or
+        # explicit binding="HUMAN_WITNESS"). Prevents silent human queue bloat.
         "status": (
             "ACTIVE"
-            if (extra.get("probe_id") or extra.get("evidence_source") == "FRAME" or audience == "arif")
+            if (
+                extra.get("probe_id")
+                or extra.get("evidence_source") == "FRAME"
+                or (audience == "arif" and (extra.get("human_witness_approved") is True or extra.get("binding") == "HUMAN_WITNESS"))
+            )
             else "UNBOUND"
         ),
         "binding": extra.get("probe_id")
-        or ("FRAME_WITNESS" if extra.get("evidence_source") == "FRAME" else ("HUMAN_WITNESS" if audience == "arif" else "NO_MACHINE_PROBE")),
+        or (
+            "FRAME_WITNESS"
+            if extra.get("evidence_source") == "FRAME"
+            else (
+                "HUMAN_WITNESS"
+                if (audience == "arif" and (extra.get("human_witness_approved") is True or extra.get("binding") == "HUMAN_WITNESS"))
+                else "NO_MACHINE_PROBE"
+            )
+        ),
         "created_at": _now_iso(),
         # ── Verification payload (written by verify, never by create) ──
         "observed_outcome": None,

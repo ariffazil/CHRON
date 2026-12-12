@@ -234,9 +234,9 @@ def chron_last_loop() -> dict:
     Returns the most recent metabolic cycle result:
     episodes created, predictions verified, lessons extracted.
 
-    If this shows 0 verifications and 0 lessons across multiple loops,
-    CHRON is in observation-only mode — the prediction→verification→lesson
-    pipeline is broken. This is the canary for metabolic health.
+    If this shows 0 verifications across loops, run chron_predictions_due
+    and count `binding`: HUMAN_WITNESS items wait on the named human;
+    that is a witness queue, not a broken pipeline.
     """
     loop_log = Path("/root/chron/data/loop_log.jsonl")
     if not loop_log.exists():
