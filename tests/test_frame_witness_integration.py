@@ -63,8 +63,11 @@ def test_chron_frame_witness_roundtrip_mock(tmp_path, monkeypatch):
     """Hermetic mock HTTP integration test for chron_frame_witness witness + results actions."""
     srv = _load_server_module()
     import chron.chron_frame as cf
+    import chron.chron_query as cq
 
     monkeypatch.setattr(cf, "CHRON_DATA", tmp_path)
+    monkeypatch.setattr(cq, "CHRON_DATA", tmp_path)
+    monkeypatch.setattr(cq, "QUERIES_FILE", tmp_path / "queries.jsonl")
 
     responses = {
         "confirmed": {
