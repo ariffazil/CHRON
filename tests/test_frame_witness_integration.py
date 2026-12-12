@@ -47,6 +47,21 @@ def test_mcp_tool_count_and_annotations_parity():
     assert ann.TOOL_ANNOTATIONS["chron_time_now"]["destructiveHint"] is False
 
 
+def test_chron_index_and_instructions_match_live_tools():
+    """Declared tools in instructions and chron://index must equal all 29 live tools."""
+    srv = _load_server_module()
+    tools = asyncio.run(srv.mcp.list_tools())
+    tool_names = {t.name for t in tools}
+
+    instructions = srv.mcp.instructions or ""
+    assert "29 tools" in instructions
+    assert "23 tools" not in instructions
+
+    idx_fn = getattr(srv.chron_index_resource, "fn", srv.chron_index_resource)
+    idx = json.loads(idx_fn())
+    assert set(idx["tools"]) == tool_names, f"chron://index diff={tool_names ^ set(idx['tools'])}"
+
+
 def test_chron_time_now_shape():
     """chron_time_now observes monotonic/wall clock without synthetic caching."""
     srv = _load_server_module()

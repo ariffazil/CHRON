@@ -139,7 +139,7 @@ mcp = FastMCP(
     version="4.2.0",
     instructions=(
         "CHRON — Temporal Consequence Tracker. v4.2.0. "
-        "23 tools across the Arrow of Time: Event → Prediction → Verification → "
+        "29 tools across the Arrow of Time: Event → Prediction → Verification → "
         "Error → Lesson. Predicts, verifies, calibrates, learns. "
         "chron_frame_witness bridges the independent FRAME witness (separation of "
         "powers: FRAME observes from outside, arifOS adjudicates). "
@@ -982,14 +982,14 @@ def _functions_from_jsonl_safe() -> dict[str, int]:
 def chron_index_resource() -> str:
     """
     Capability index — what CHRON can do. Read-once discovery surface.
-    Updated 2026-11-01: 23 tools, 8 resources, 4 prompts.
+    Updated 2026-12-13: 29 tools, 8 resources, 4 prompts.
     """
     return json.dumps(
         {
             "organ": "CHRON",
             "version": "4.2.0",
             "protocol_era": "2025-06-18",
-            "updated": "2026-11-01",
+            "updated": "2026-12-13",
             "doctrine": (
                 "Temporal consequence tracker. Predicts, verifies, calibrates, learns. "
                 "Not a scheduler. Not a memory store. "
@@ -998,26 +998,32 @@ def chron_index_resource() -> str:
             "tools": [
                 "chron_active_events",
                 "chron_active_predictions",
+                "chron_amend_verification",
                 "chron_attention_debt",
                 "chron_calibration_state",
-                "chron_frame_witness",
                 "chron_create_event",
                 "chron_episodes",
+                "chron_frame_witness",
                 "chron_generate_predictions",
                 "chron_last_loop",
                 "chron_lessons",
+                "chron_list_unknowns",
+                "chron_lookup_query",
                 "chron_predictions_due",
                 "chron_proxy_reality_observe",
                 "chron_proxy_reality_register",
                 "chron_proxy_reality_state",
                 "chron_reconcile_state",
+                "chron_record_query",
+                "chron_record_unknown",
                 "chron_record_verification",
-                "chron_resolve_unverifiable",
                 "chron_resolve_event",
+                "chron_resolve_unverifiable",
                 "chron_store_stats",
                 "chron_temporal_briefing",
                 "chron_time_now",
                 "chron_timing_audit",
+                "chron_update_unknown",
                 "chron_verified_predictions",
             ],
             "resources": [
