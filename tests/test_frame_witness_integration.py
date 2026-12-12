@@ -31,13 +31,13 @@ def _load_annotations():
 
 
 def test_mcp_tool_count_and_annotations_parity():
-    """All 24 FastMCP tools must have matching 1:1 entries in TOOL_ANNOTATIONS."""
+    """All 29 FastMCP tools must have matching 1:1 entries in TOOL_ANNOTATIONS."""
     srv = _load_server_module()
     ann = _load_annotations()
 
     tools = asyncio.run(srv.mcp.list_tools())
     tool_names = {t.name for t in tools}
-    assert len(tool_names) == 24, f"expected 24 tools, got {len(tool_names)}: {sorted(tool_names)}"
+    assert len(tool_names) == 29, f"expected 29 tools, got {len(tool_names)}: {sorted(tool_names)}"
     assert "chron_time_now" in tool_names
     assert "chron_frame_witness" in tool_names
 

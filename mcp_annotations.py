@@ -112,7 +112,42 @@ TOOL_ANNOTATIONS: dict[str, dict[str, Any]] = {
         "idempotentHint": True,
         "openWorldHint": False,
     },
+    "chron_lookup_query": {
+        "title": "Lookup Reality Coordinate",
+        "readOnlyHint": True,
+        "destructiveHint": False,
+        "idempotentHint": True,
+        "openWorldHint": False,
+    },
+    "chron_list_unknowns": {
+        "title": "List Residual Unknowns",
+        "readOnlyHint": True,
+        "destructiveHint": False,
+        "idempotentHint": True,
+        "openWorldHint": False,
+    },
     # ── mutating (append-only / derived cache) ────────────────────────────
+    "chron_record_query": {
+        "title": "Record Reality Coordinate",
+        "readOnlyHint": False,
+        "destructiveHint": False,
+        "idempotentHint": True,
+        "openWorldHint": False,
+    },
+    "chron_record_unknown": {
+        "title": "Record Residual Unknown",
+        "readOnlyHint": False,
+        "destructiveHint": False,
+        "idempotentHint": True,
+        "openWorldHint": False,
+    },
+    "chron_update_unknown": {
+        "title": "Update Residual Unknown",
+        "readOnlyHint": False,
+        "destructiveHint": False,
+        "idempotentHint": False,
+        "openWorldHint": False,
+    },
     "chron_temporal_briefing": {
         "title": "Temporal Briefing",
         "readOnlyHint": False,

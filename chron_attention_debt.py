@@ -26,8 +26,10 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Optional
 
-DEBT_FILE = Path("/root/chron/data/attention_debt.jsonl")
-EVENTS_FILE = Path("/root/chron/chron_events.json")
+_BASE_DIR = Path(__file__).resolve().parent
+_DATA_DIR = Path(os.environ.get("CHRON_DATA_DIR", str(_BASE_DIR / "data")))
+DEBT_FILE = _DATA_DIR / "attention_debt.jsonl"
+EVENTS_FILE = _BASE_DIR / "chron_events.json"
 
 CONSEQUENCE_WEIGHT = {"HIGH": 3.0, "MEDIUM": 2.0, "LOW": 1.0}
 DEFAULT_WEIGHT = 2.0
@@ -501,7 +503,7 @@ def collect_current_debt() -> list[dict]:
 
 # ───────────────────────── GROWTH RATE ─────────────────────────
 
-AD_SNAPSHOT_FILE = Path("/root/chron/data/ad_snapshots.jsonl")
+AD_SNAPSHOT_FILE = _DATA_DIR / "ad_snapshots.jsonl"
 
 
 def _snapshot_ad(total_ad: float, item_count: int) -> None:

@@ -8,7 +8,9 @@ from pathlib import Path
 from chron import chron_attention_debt, chron_frame, chron_prediction
 
 
-def test_overdue_days_recomputed_and_sorted_by_due_date():
+def test_overdue_days_recomputed_and_sorted_by_due_date(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(chron_attention_debt, "AD_SNAPSHOT_FILE", tmp_path / "ad_snapshots.jsonl")
+    monkeypatch.setattr(chron_attention_debt, "DEBT_FILE", tmp_path / "attention_debt.jsonl")
     now = datetime.now(timezone.utc)
     old_due = (now - timedelta(days=18)).isoformat().replace("+00:00", "Z")
     new_due = (now - timedelta(hours=6)).isoformat().replace("+00:00", "Z")
