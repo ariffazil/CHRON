@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
+import pytest
 import chron_prediction as cp
+
+
+@pytest.fixture(autouse=True)
+def _isolate_chron_paths(tmp_path, monkeypatch) -> None:
+    """Keep test writes off /root/chron/data so CI runners and live store stay clean."""
+    monkeypatch.setattr(cp, "PREDICTIONS_FILE", tmp_path / "predictions.jsonl")
+    monkeypatch.setattr(cp, "CALIBRATION_FILE", tmp_path / "calibration.json")
 
 
 def test_audience_arif_without_explicit_approval_flips_to_unbound() -> None:
