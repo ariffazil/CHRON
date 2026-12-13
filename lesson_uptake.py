@@ -230,6 +230,45 @@ def cmd_run(args: argparse.Namespace) -> int:
         except Exception as exc:
             outcome = f"runner error: {type(exc).__name__}: {exc}"[:400]
 
+        parsed_outcome = None
+        try:
+            parsed_outcome = json.loads(outcome) if outcome else None
+        except Exception:
+            parsed_outcome = None
+
+        eligible_obs = (
+            parsed_outcome.get("eligible_observation_count")
+            if isinstance(parsed_outcome, dict)
+            else None
+        )
+        zero_sample_run = ok and eligible_obs == 0
+        if zero_sample_run:
+            verdict = "ARMED_ZERO_ELIGIBLE_OBSERVATIONS"
+        elif ok:
+            verdict = "TEST_PASSED_AWAITING_HUMAN"
+        else:
+            verdict = "TEST_FAILED_REVIEW"
+
+        if isinstance(parsed_outcome, dict) and isinstance(
+            parsed_outcome.get("success_layers"), dict
+        ):
+            layers = dict(parsed_outcome["success_layers"])
+            layers["execution_success"] = ok
+        else:
+            layers = {
+                "execution_success": ok,
+                "technical_success": "ARMED_NO_VIOLATIONS"
+                if zero_sample_run
+                else ("CONFORMING" if ok else "EXECUTION_FAILED"),
+                "consequence_success": "NOT_YET_EVALUABLE"
+                if (zero_sample_run or not ok)
+                else "OBSERVED",
+                "learning_success": "NOT_YET_EVALUABLE"
+                if (zero_sample_run or not ok)
+                else "AWAITING_DOWNSTREAM_VERIFY",
+                "human_value": {"status": "AWAITING_HUMAN", "accepted": None},
+            }
+
         execution = {
             "execution_id": "exec-" + uuid.uuid4().hex[:12],
             "binding_id": b.get("binding_id"),
@@ -239,9 +278,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             "command_success": ok,
             "exit_code": exit_code,
             # TEST result only. Never ACCEPTED, never a lesson verdict.
-            "governance_verdict": "TEST_PASSED_AWAITING_HUMAN"
-            if ok
-            else "TEST_FAILED_REVIEW",
+            "governance_verdict": verdict,
+            "success_layers": layers,
             "observed_outcome": outcome,
             # Separate field, sovereign-filled. Never derived from command_success.
             "human_acceptance": None,
@@ -302,17 +340,40 @@ def cmd_check_range_snapshot(args: argparse.Namespace) -> int:
             )  # pre-lesson legacy, reported not failed
     uptake = in_scope - len(violations)
     zero_sample = in_scope == 0
+    if zero_sample:
+        result_label = "NOT_YET_EVALUABLE"
+        tech_status = "ARMED_NO_VIOLATIONS"
+        conseq_status = "NOT_YET_EVALUABLE"
+        learn_status = "NOT_YET_EVALUABLE"
+    elif violations:
+        result_label = "FAIL"
+        tech_status = "VIOLATION_DETECTED"
+        conseq_status = "VIOLATING"
+        learn_status = "NOT_IMPROVED"
+    else:
+        result_label = "PASS"
+        tech_status = "CONFORMING"
+        conseq_status = "OBSERVED"
+        learn_status = "OBSERVED"
+
     verdict = {
         "test": "check-range-snapshot",
         "since": since,
         "range_claims_in_scope": in_scope,
         # ZERO-SAMPLE EXPOSURE (P1 correction, ARIF 2026-11-02): an empty
-        # eligible set must never read as demonstrated uptake.
+        # eligible set must never read as demonstrated uptake or PASS.
         "eligible_observation_count": in_scope,
         "uptake_observation_count": uptake,
         "violations": violations,
         "pre_since_backlog_spotless": backlog,
-        "result": "PASS" if not violations else "FAIL",
+        "result": result_label,
+        "success_layers": {
+            "execution_success": True,
+            "technical_success": tech_status,
+            "consequence_success": conseq_status,
+            "learning_success": learn_status,
+            "human_value": {"status": "AWAITING_HUMAN", "accepted": None},
+        },
         "acceptance_semantics": {
             "command_execution_success": {
                 "status": "PER_EXECUTION_FIELD",
