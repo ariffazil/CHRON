@@ -372,20 +372,56 @@ def _measured_effect(lesson: dict) -> dict:
             if str(v.get("error_type") or "").strip().upper() == error_type
         )
 
+    eligible_before = before
+    eligible_after = after
+    scope = "all_decisive_predictions"
+    if error_type == "RANGE_STALE_AT_MINT":
+        try:
+            try:
+                from chron.chron_prediction import load_predictions as _load_predictions
+            except ImportError:
+                from chron_prediction import load_predictions as _load_predictions
+
+            preds_by_id = {
+                p.get("prediction_id"): p
+                for p in _load_predictions()
+                if p.get("prediction_id")
+            }
+        except Exception:
+            preds_by_id = {}
+        if preds_by_id:
+            def _in_range_scope(v: dict) -> bool:
+                p = preds_by_id.get(v.get("prediction_id"), {})
+                return (
+                    p.get("threshold_low") is not None
+                    or p.get("threshold_high") is not None
+                )
+
+            eligible_before = [v for v in before if _in_range_scope(v)]
+            eligible_after = [v for v in after if _in_range_scope(v)]
+            scope = "numeric_range_predictions"
+
     evidence = {
         "decisive_before": len(before),
         "in_class_before": _in_class(before),
         "decisive_after": len(after),
         "in_class_after": _in_class(after),
+        "eligible_before": len(eligible_before),
+        "eligible_after": len(eligible_after),
+        "scope": scope,
         "min_after_outcomes": CRITERION_MIN_AFTER_OUTCOMES,
         "lesson_created_at": created,
     }
 
-    if len(after) < CRITERION_MIN_AFTER_OUTCOMES:
+    if len(eligible_after) == 0:
+        evidence["reason"] = "zero_eligible_observations_in_scope"
+        return {"state": "NOT_YET_EVALUABLE", "met": False, "evidence": evidence}
+
+    if len(eligible_after) < CRITERION_MIN_AFTER_OUTCOMES:
         return {"state": "NOT_YET_MEASURABLE", "met": False, "evidence": evidence}
 
-    share_before = _in_class(before) / len(before) if before else None
-    share_after = _in_class(after) / len(after)
+    share_before = _in_class(eligible_before) / len(eligible_before) if eligible_before else None
+    share_after = _in_class(eligible_after) / len(eligible_after)
     evidence["share_before"] = share_before
     evidence["share_after"] = share_after
 
@@ -1060,7 +1096,7 @@ def _inject_carry_forward(summary: dict) -> tuple[bool, str | None]:
             [sys.executable, "/root/scripts/carry_forward.py", "chron-inject"],
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=30,
         )
         if result.returncode == 0:
             return True, None

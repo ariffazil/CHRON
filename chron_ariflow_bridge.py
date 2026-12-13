@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import os
 import subprocess
 import sys
 import uuid
@@ -25,10 +26,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from chron.chron_store import get_store
 
-RECEIPTS_FILE = Path("/root/AAA/logs/arifflow_receipts.jsonl")
+RECEIPTS_FILE = Path(
+    os.environ.get("ARIFLOW_RECEIPTS_FILE", "/var/lib/arifflow/receipts.jsonl")
+)
 OFFSET_FILE = Path("/root/chron/data/arifflow_offset.txt")
 FQ_STATE_FILE = Path("/root/chron/data/fq_last_state.json")
 ARIFLOW_HEALTH = "http://127.0.0.1:7073/health"
+MAX_LINES_PER_RUN = int(os.environ.get("ARIFLOW_BRIDGE_MAX_LINES", "5000"))
 
 # Events worth creating episodes for (skip noise)
 WORTHY_EVENTS = {
@@ -56,50 +60,127 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def load_offset() -> int:
-    """Load last processed line offset."""
+def load_offset_state() -> dict:
+    """Load persisted offset state (supports legacy integer or JSON {path, inode, byte_offset})."""
     if not OFFSET_FILE.exists():
-        return 0
+        return {}
     try:
-        return int(OFFSET_FILE.read_text().strip())
+        raw = OFFSET_FILE.read_text().strip()
+        if not raw:
+            return {}
+        if raw.startswith("{"):
+            data = json.loads(raw)
+            return data if isinstance(data, dict) else {}
+        return {"legacy_line_offset": int(raw)}
     except Exception:
-        return 0
+        return {}
+
+
+def save_offset_state(state: dict) -> None:
+    """Atomically save offset state JSON without disturbing sibling lockfile."""
+    OFFSET_FILE.parent.mkdir(parents=True, exist_ok=True)
+    payload = dict(state)
+    payload["updated_at"] = _now_iso()
+    tmp = OFFSET_FILE.with_name(f".{OFFSET_FILE.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(payload, sort_keys=True))
+    os.replace(tmp, OFFSET_FILE)
+
+
+def load_offset() -> int:
+    """Backward-compatible wrapper returning byte_offset (or legacy_line_offset)."""
+    state = load_offset_state()
+    if "byte_offset" in state:
+        return int(state["byte_offset"])
+    return int(state.get("legacy_line_offset", 0))
 
 
 def save_offset(offset: int) -> None:
-    """Save last processed line offset."""
-    OFFSET_FILE.parent.mkdir(parents=True, exist_ok=True)
-    OFFSET_FILE.write_text(str(offset))
+    """Backward-compatible wrapper preserving existing state fields."""
+    state = load_offset_state()
+    state["byte_offset"] = int(offset)
+    save_offset_state(state)
+
+
+def _classify_flow_receipt(receipt: dict) -> tuple[str, str] | None:
+    """Filter live Rust FlowReceipt rows down to high-signal events only."""
+    step_type = str(receipt.get("step_type", ""))
+    risk_class = str(receipt.get("risk_class", ""))
+    floor_verdict = str(receipt.get("floor_verdict", ""))
+    payload = receipt.get("payload")
+    payload = payload if isinstance(payload, dict) else {}
+    conseq_val = payload.get("consequence")
+
+    if payload.get("scar_binding"):
+        return "SCAR_BINDING", "HIGH"
+    if payload.get("governance_event"):
+        return "GOVERNANCE_EVENT", "HIGH"
+    if floor_verdict in ("Hold", "Void"):
+        return f"FLOOR_{floor_verdict.upper()}", "HIGH"
+    if risk_class in ("T2Deploy", "T3Irreversible"):
+        ev = "DEPLOY_COMPLETE" if risk_class == "T2Deploy" else "T3_IRREVERSIBLE"
+        return ev, "HIGH"
+    if step_type in ("Seal", "Barrier"):
+        ev = "SEAL_COMPLETE" if step_type == "Seal" else "BARRIER_REACHED"
+        cons = "HIGH" if step_type == "Seal" else "MEDIUM"
+        return ev, cons
+    if conseq_val in ("FAILED", "VERIFIED_CHANGE"):
+        return f"CONSEQUENCE_{conseq_val}", "MEDIUM"
+    return None
 
 
 def receipt_to_episode(receipt: dict) -> dict | None:
     """Convert an arifflow receipt to a CHRON observe episode.
 
-    Returns None if receipt is not worth creating an episode for.
+    Supports both legacy event-keyed receipts and live Rust FlowReceipts.
+    Returns None if receipt is routine noise or not worth creating an episode for.
     """
     event = receipt.get("event", "")
-    timestamp = receipt.get("timestamp", receipt.get("ts", _now_iso()))
+    timestamp = (
+        receipt.get("created_at")
+        or receipt.get("timestamp")
+        or receipt.get("ts")
+        or _now_iso()
+    )
+    consequence = "LOW"
 
-    # Filter: only create episodes for worthy events
-    if event not in WORTHY_EVENTS:
-        # Also check FQ signals
-        if "fq" in receipt and "verdict" in receipt:
-            # FQ telemetry — create episode for significant signals
-            fq = receipt.get("fq", 0)
-            verdict = receipt.get("verdict", "")
-            if verdict in ("STUCK", "BURNING", "CRITICAL"):
-                event = "FQ_SIGNAL_DRIFT"
-            else:
-                return None  # Skip normal FQ snapshots
+    if event in WORTHY_EVENTS:
+        if event in ("SEAL_COMPLETE", "JUDGE_VERDICT", "DEPLOY_COMPLETE"):
+            consequence = "HIGH"
+        elif event in ("DRIFT_DETECTED", "FQ_SIGNAL_DRIFT", "FORGE_EXECUTE"):
+            consequence = "MEDIUM"
+    elif "fq" in receipt and "verdict" in receipt:
+        verdict = receipt.get("verdict", "")
+        if verdict in ("STUCK", "BURNING", "CRITICAL"):
+            event = "FQ_SIGNAL_DRIFT"
+            consequence = "MEDIUM"
         else:
             return None
+    elif not event and "step_type" in receipt:
+        classified = _classify_flow_receipt(receipt)
+        if classified is None:
+            return None
+        event, consequence = classified
+    else:
+        return None
+
+    payload = receipt.get("payload")
+    payload = payload if isinstance(payload, dict) else {}
 
     # Build observation content
     content_parts = [f"arifFlow event: {event}"]
+    if receipt.get("actor_id"):
+        content_parts.append(f"actor={receipt['actor_id']}")
+    if receipt.get("step_type"):
+        content_parts.append(f"step={receipt['step_type']}")
+    if receipt.get("risk_class"):
+        content_parts.append(f"risk={receipt['risk_class']}")
+    if receipt.get("floor_verdict"):
+        content_parts.append(f"floor={receipt['floor_verdict']}")
     if receipt.get("route"):
         content_parts.append(f"route={receipt['route']}")
-    if receipt.get("routed_organ"):
-        content_parts.append(f"organ={receipt['routed_organ']}")
+    organ = receipt.get("routed_organ") or payload.get("organ")
+    if organ:
+        content_parts.append(f"organ={organ}")
     if receipt.get("verdict"):
         content_parts.append(f"verdict={receipt['verdict']}")
     if receipt.get("diagnosis"):
@@ -108,13 +189,6 @@ def receipt_to_episode(receipt: dict) -> dict | None:
         content_parts.append(f"class={receipt['content_class']}")
 
     content = " | ".join(content_parts)
-
-    # Determine consequence from event type
-    consequence = "LOW"
-    if event in ("SEAL_COMPLETE", "JUDGE_VERDICT", "DEPLOY_COMPLETE"):
-        consequence = "HIGH"
-    elif event in ("DRIFT_DETECTED", "FQ_SIGNAL_DRIFT", "FORGE_EXECUTE"):
-        consequence = "MEDIUM"
 
     # Build episode
     episode = {
@@ -126,7 +200,7 @@ def receipt_to_episode(receipt: dict) -> dict | None:
         "observed_at": _now_iso(),
         "observations": [
             {
-                "obs_id": f"obs-arifflow-{receipt.get('receipt_id', receipt.get('ts', 'unknown'))[:12]}",
+                "obs_id": f"obs-arifflow-{str(receipt.get('receipt_id', receipt.get('ts', 'unknown')))[:12]}",
                 "source": f"arifflow:{event}",
                 "content": content,
                 "observed_at": _now_iso(),
@@ -171,14 +245,10 @@ def receipt_to_episode(receipt: dict) -> dict | None:
 
 
 def run_bridge() -> dict:
-    """Run the bridge under an exclusive lock.
-
-    Two concurrent loop-closer runs (or a manual run beside the timer) used to
-    load the same offset, read the same lines and append the same receipts
-    twice. The offset file is also the lock: one writer at a time.
-    """
+    """Run the bridge under an exclusive lock on a dedicated lockfile."""
     OFFSET_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with open(OFFSET_FILE, "a+") as lockf:
+    lock_path = OFFSET_FILE.with_suffix(".lock")
+    with open(lock_path, "a+") as lockf:
         fcntl.flock(lockf, fcntl.LOCK_EX)
         try:
             return _run_bridge_locked()
@@ -187,7 +257,7 @@ def run_bridge() -> dict:
 
 
 def _run_bridge_locked() -> dict:
-    """Read new receipts and create episodes. Caller holds the offset lock."""
+    """Stream new receipts by byte+inode offset and create episodes. Caller holds lock."""
     if not RECEIPTS_FILE.exists():
         return {
             "status": "SKIP",
@@ -195,66 +265,92 @@ def _run_bridge_locked() -> dict:
             "path": str(RECEIPTS_FILE),
         }
 
-    offset = load_offset()
-    store = get_store()
+    st = RECEIPTS_FILE.stat()
+    cur_inode = int(st.st_ino)
+    cur_size = int(st.st_size)
+    state = load_offset_state()
 
-    # Read all lines
-    with open(RECEIPTS_FILE) as f:
-        lines = f.readlines()
-
-    total_lines = len(lines)
-
-    # A rotated/truncated file can leave offset > total_lines. Re-reading from
-    # zero is how the historical duplicates were born; refuse and report it.
-    if offset > total_lines:
-        return {
-            "status": "OFFSET_AHEAD",
-            "reason": "offset file is ahead of receipts file; refusing to re-read from 0",
-            "offset": offset,
-            "total_lines": total_lines,
-        }
-
-    new_lines = lines[offset:]
-
-    if not new_lines:
+    # Migration guard: legacy integer offset or different receipts path -> anchor at EOF
+    # so the first live run does not flood CHRON with historical backlog.
+    if "legacy_line_offset" in state or (
+        state.get("path") and state["path"] != str(RECEIPTS_FILE)
+    ):
+        save_offset_state(
+            {
+                "path": str(RECEIPTS_FILE),
+                "inode": cur_inode,
+                "byte_offset": cur_size,
+            }
+        )
         return {
             "status": "OK",
+            "migration_initialized_at_eof": True,
             "new_receipts": 0,
-            "total_lines": total_lines,
-            "offset": offset,
+            "episodes_created": 0,
+            "skipped": 0,
+            "byte_offset": cur_size,
+            "offset": cur_size,
+            "inode": cur_inode,
+            "rotated": False,
         }
 
+    prev_inode = state.get("inode")
+    byte_offset = int(state.get("byte_offset", 0))
+    rotated = False
+    if (prev_inode is not None and int(prev_inode) != cur_inode) or cur_size < byte_offset:
+        byte_offset = 0
+        rotated = True
+
+    store = get_store()
     episodes_created = 0
     skipped = 0
+    new_receipts = 0
+    new_offset = byte_offset
 
-    for line in new_lines:
-        line = line.strip()
-        if not line:
-            continue
+    with open(RECEIPTS_FILE, "rb") as f:
+        f.seek(byte_offset)
+        for _ in range(MAX_LINES_PER_RUN):
+            raw = f.readline()
+            if not raw:
+                break
+            if not raw.endswith(b"\n"):
+                # Partial line still being written — leave cursor before it
+                break
+            new_offset = f.tell()
+            line = raw.decode("utf-8", errors="replace").strip()
+            if not line:
+                continue
+            new_receipts += 1
+            try:
+                receipt = json.loads(line)
+            except json.JSONDecodeError:
+                skipped += 1
+                continue
 
-        try:
-            receipt = json.loads(line)
-        except json.JSONDecodeError:
-            skipped += 1
-            continue
+            episode = receipt_to_episode(receipt)
+            if episode:
+                store.append(episode)
+                episodes_created += 1
+            else:
+                skipped += 1
 
-        episode = receipt_to_episode(receipt)
-        if episode:
-            store.append(episode)
-            episodes_created += 1
-        else:
-            skipped += 1
-
-    # Save new offset
-    save_offset(total_lines)
+    save_offset_state(
+        {
+            "path": str(RECEIPTS_FILE),
+            "inode": cur_inode,
+            "byte_offset": new_offset,
+        }
+    )
 
     return {
         "status": "OK",
-        "new_receipts": len(new_lines),
+        "new_receipts": new_receipts,
         "episodes_created": episodes_created,
         "skipped": skipped,
-        "total_lines": total_lines,
-        "new_offset": total_lines,
+        "byte_offset": new_offset,
+        "offset": new_offset,
+        "inode": cur_inode,
+        "rotated": rotated,
         "store_total": store.count(),
     }
 

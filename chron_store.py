@@ -154,6 +154,89 @@ def _functions_from_jsonl() -> dict[str, int]:
     return _scan_store()[1]
 
 
+_TAIL_HASH_BYTES = 4096
+_CURSOR_SCHEMA_VERSION = 1
+
+
+def _cursor_file_for(episodes_file: Path) -> Path:
+    """Return persistent scan cursor path alongside the active JSONL store."""
+    override = os.environ.get("CHRON_SCAN_CURSOR_FILE")
+    if override and episodes_file == EPISODES_FILE:
+        return Path(override)
+    return episodes_file.with_name(f".{episodes_file.name}.scan_cursor.json")
+
+
+def _tail_digest(path: Path, offset: int, window: int = _TAIL_HASH_BYTES) -> str:
+    """Return sha256 hex digest of up to `window` bytes immediately preceding `offset`."""
+    if offset <= 0:
+        return ""
+    start = max(0, offset - window)
+    expected = offset - start
+    try:
+        with open(path, "rb") as f:
+            f.seek(start)
+            buf = f.read(expected)
+    except OSError:
+        return ""
+    if len(buf) != expected:
+        return ""
+    return hashlib.sha256(buf).hexdigest()
+
+
+def _load_persisted_cursor(episodes_file: Path, st: os.stat_result) -> Optional[dict]:
+    """Load persisted scan cursor fail-closed; return None unless every invariant matches."""
+    cursor_path = _cursor_file_for(episodes_file)
+    try:
+        raw = cursor_path.read_text()
+        data = json.loads(raw)
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict) or data.get("version") != _CURSOR_SCHEMA_VERSION:
+        return None
+    if data.get("path") != str(episodes_file) or data.get("inode") != st.st_ino:
+        return None
+    offset = data.get("offset")
+    count = data.get("count")
+    functions = data.get("functions")
+    tail_sha = data.get("tail_sha256")
+    if not isinstance(offset, int) or offset <= 0 or offset > st.st_size:
+        return None
+    if not isinstance(count, int) or count < 0 or not isinstance(functions, dict):
+        return None
+    if not isinstance(tail_sha, str) or not tail_sha:
+        return None
+    # Same byte size with a different mtime_ns indicates an in-place edit: fail closed.
+    if offset == st.st_size and data.get("mtime_ns") != st.st_mtime_ns:
+        return None
+    if tail_sha != _tail_digest(episodes_file, offset):
+        return None
+    return {
+        "version": _CURSOR_SCHEMA_VERSION,
+        "path": str(episodes_file),
+        "inode": st.st_ino,
+        "mtime_ns": data.get("mtime_ns"),
+        "size": data.get("size"),
+        "offset": offset,
+        "tail_sha256": tail_sha,
+        "count": count,
+        "functions": dict(functions),
+    }
+
+
+def _save_persisted_cursor(episodes_file: Path, cursor: dict) -> None:
+    """Persist scan cursor atomically so fresh processes skip rescanning unchanged prefixes."""
+    cursor_path = _cursor_file_for(episodes_file)
+    tmp = cursor_path.with_name(f".{cursor_path.name}.tmp.{os.getpid()}")
+    try:
+        tmp.write_text(json.dumps(cursor, sort_keys=True))
+        os.replace(tmp, cursor_path)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def _scan_store() -> tuple[int, dict[str, int]]:
     """Single incremental pass over the append-only episode store.
 
@@ -165,7 +248,8 @@ def _scan_store() -> tuple[int, dict[str, int]]:
     record for the histogram). Measured together: 9.68 s per call, which is
     what pushed chron_store_stats past its caller's 5.0 s budget.
 
-    This form scans ONCE, and only the bytes appended since the last call.
+    This form scans ONCE, and only the bytes appended since the last call,
+    backed by a fail-closed persistent cursor (inode, mtime_ns, offset, tail_sha256).
     """
     if not EPISODES_FILE.exists():
         return 0, {}
@@ -176,17 +260,54 @@ def _scan_store() -> tuple[int, dict[str, int]]:
     except OSError:
         return 0, {}
 
+    current_path = str(EPISODES_FILE)
     cursor = _scan_cursor
-    # The cursor is only valid for the same file, and only if it is not beyond
-    # the current size (truncation/rotation invalidates it).
-    if cursor["inode"] != st.st_ino or cursor["offset"] > st.st_size:
-        cursor = {"inode": st.st_ino, "offset": 0, "count": 0, "functions": {}}
-    elif cursor["offset"] == st.st_size:
-        return cursor["count"], dict(cursor["functions"])  # nothing appended
+    same_target = (
+        cursor.get("path") == current_path
+        and cursor.get("inode") == st.st_ino
+        and 0 <= cursor.get("offset", -1) <= st.st_size
+    )
+    if not same_target:
+        persisted = _load_persisted_cursor(EPISODES_FILE, st)
+        if persisted is not None:
+            cursor = persisted
+        else:
+            cursor = {
+                "version": _CURSOR_SCHEMA_VERSION,
+                "path": current_path,
+                "inode": st.st_ino,
+                "mtime_ns": st.st_mtime_ns,
+                "size": st.st_size,
+                "offset": 0,
+                "tail_sha256": "",
+                "count": 0,
+                "functions": {},
+            }
+
+    if cursor["offset"] > 0:
+        tail_ok = cursor.get("tail_sha256") == _tail_digest(EPISODES_FILE, cursor["offset"])
+        size_unchanged = cursor["offset"] == st.st_size
+        mtime_ok = (not size_unchanged) or (cursor.get("mtime_ns") == st.st_mtime_ns)
+        if not (tail_ok and mtime_ok):
+            cursor = {
+                "version": _CURSOR_SCHEMA_VERSION,
+                "path": current_path,
+                "inode": st.st_ino,
+                "mtime_ns": st.st_mtime_ns,
+                "size": st.st_size,
+                "offset": 0,
+                "tail_sha256": "",
+                "count": 0,
+                "functions": {},
+            }
+        elif size_unchanged:
+            _scan_cursor = cursor
+            return cursor["count"], dict(cursor["functions"])
 
     count = cursor["count"]
     counts = dict(cursor["functions"])
     offset = cursor["offset"]
+    old_offset = offset
     try:
         with open(EPISODES_FILE, "rb") as f:
             f.seek(offset)
@@ -205,7 +326,20 @@ def _scan_store() -> tuple[int, dict[str, int]]:
     except OSError:
         return count, counts
 
-    _scan_cursor = {"inode": st.st_ino, "offset": offset, "count": count, "functions": counts}
+    tail_sha = _tail_digest(EPISODES_FILE, offset) if offset > 0 else ""
+    _scan_cursor = {
+        "version": _CURSOR_SCHEMA_VERSION,
+        "path": current_path,
+        "inode": st.st_ino,
+        "mtime_ns": st.st_mtime_ns,
+        "size": st.st_size,
+        "offset": offset,
+        "tail_sha256": tail_sha,
+        "count": count,
+        "functions": counts,
+    }
+    if offset > 0 and (offset != old_offset or not _cursor_file_for(EPISODES_FILE).exists()):
+        _save_persisted_cursor(EPISODES_FILE, _scan_cursor)
     return count, dict(counts)
 
 
@@ -251,11 +385,16 @@ class ChronStore:
         self.episodes_file = store_dir / "episodes.jsonl"
         self.index_file = store_dir / "index.json"
         self._index: dict[str, dict] = {}
+        self._index_loaded: bool = False
         self._ensure_dir()
-        self._load_index()
 
     def _ensure_dir(self):
         self.store_dir.mkdir(parents=True, exist_ok=True)
+
+    def _ensure_index(self):
+        """Lazily load episode index only for methods that query it."""
+        if not self._index_loaded:
+            self._load_index()
 
     def _load_index(self):
         """Rebuild index from JSONL on load — JSONL is the source of truth.
@@ -272,6 +411,7 @@ class ChronStore:
         """Scan JSONL and build index."""
         self._index = {}
         if not self.episodes_file.exists():
+            self._index_loaded = True
             return
         with open(self.episodes_file) as f:
             for line in f:
@@ -293,6 +433,7 @@ class ChronStore:
                     }
                 except json.JSONDecodeError:
                     continue
+        self._index_loaded = True
         self._save_index()
 
     def _save_index(self):
@@ -321,16 +462,17 @@ class ChronStore:
         with open(self.episodes_file, "a") as f:
             f.write(json.dumps(episode, default=str) + "\n")
 
-        # Update in-memory index
-        self._index[episode["episode_id"]] = {
-            "episode_id": episode["episode_id"],
-            "function": episode.get("function"),
-            "valid_time": episode.get("valid_time"),
-            "known_at": episode.get("known_at"),
-            "principal": episode.get("principal"),
-            "output_decision": episode.get("output_decision"),
-            "supersedes_episode_id": episode.get("supersedes_episode_id"),
-        }
+        # Update in-memory index only if already materialized
+        if self._index_loaded:
+            self._index[episode["episode_id"]] = {
+                "episode_id": episode["episode_id"],
+                "function": episode.get("function"),
+                "valid_time": episode.get("valid_time"),
+                "known_at": episode.get("known_at"),
+                "principal": episode.get("principal"),
+                "output_decision": episode.get("output_decision"),
+                "supersedes_episode_id": episode.get("supersedes_episode_id"),
+            }
         # Phase 0 — defer index.json write; JSONL is the truth.
         # Index file is now write-time cache only. Reads always JSONL.
         return episode
@@ -361,6 +503,7 @@ class ChronStore:
         limit: int = 50,
     ) -> list[dict]:
         """Query episodes by function, principal, time range."""
+        self._ensure_index()
         results = []
         for eid, meta in self._index.items():
             if function and meta.get("function") != function:
