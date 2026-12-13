@@ -27,6 +27,24 @@ truth_rule: live :18102/health + MCP tools/list beat any static count in prose
 
 When agents execute without waiting for outcomes, confidence detaches from reality. CHRON anchors the federation to the arrow of time: *did what we expected actually happen?*
 
+**Declared role** [![Authority](https://img.shields.io/badge/authority-555__COMPUTE__ONLY-d4a853?style=flat-square)](#role-invariant) [![License](https://img.shields.io/github/license/ariffazil/CHRON?style=flat-square)](./LICENSE) [![Python](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fariffazil/CHRON%2Fmain%2Fpyproject.toml&query=%24.project.requires-python&label=python&style=flat-square)](./pyproject.toml)
+
+**Checked by machines** [![CI](https://img.shields.io/github/actions/workflow/status/ariffazil/CHRON/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/ariffazil/CHRON/actions/workflows/ci.yml) [![Public health](https://img.shields.io/website?url=https%3A%2F%2Fchron.arif-fazil.com%2Fhealth&label=public%20health&style=flat-square)](https://chron.arif-fazil.com/health) [![Issues](https://img.shields.io/github/issues/ariffazil/CHRON?style=flat-square)](https://github.com/ariffazil/CHRON/issues) [![Pull requests](https://img.shields.io/github/issues-pr/ariffazil/CHRON?style=flat-square)](https://github.com/ariffazil/CHRON/pulls)
+
+**Repository activity** [![Last commit](https://img.shields.io/github/last-commit/ariffazil/CHRON/main?style=flat-square)](https://github.com/ariffazil/CHRON/commits/main) [![Commits per month](https://img.shields.io/github/commit-activity/m/ariffazil/CHRON?style=flat-square)](https://github.com/ariffazil/CHRON/commits/main) [![Top language](https://img.shields.io/github/languages/top/ariffazil/CHRON?style=flat-square)](https://github.com/ariffazil/CHRON) [![Repo size](https://img.shields.io/github/repo-size/ariffazil/CHRON?style=flat-square)](https://github.com/ariffazil/CHRON) [![Contributors](https://img.shields.io/github/contributors/ariffazil/CHRON?style=flat-square)](https://github.com/ariffazil/CHRON/graphs/contributors) [![Forks](https://img.shields.io/github/forks/ariffazil/CHRON?style=flat-square)](https://github.com/ariffazil/CHRON/forks)
+
+<sub>The authority badge states a design limit, not a measurement. The rest are read live from GitHub or the public health endpoint. Red and grey stay visible on purpose. Live counts are in [Current verified state](#current-verified-state), not in badges.</sub>
+
+## In 30 seconds
+
+| | |
+|---|---|
+| **The problem** | Agents move on before consequences land, so confidence drifts away from what actually happened. |
+| **What CHRON does** | Records dated predictions, checks them when the window closes, and scores how often the system was right. |
+| **Who decides** | arifOS judges. CHRON only measures; it never approves, executes or seals. |
+| **Try it** | `curl -s https://chron.arif-fazil.com/health` (read-only). |
+| **What is not proven yet** | That the scores improve decisions. See [Evidence and known gaps](#evidence--known-gaps). |
+
 <!-- ═══════════════════════════════════════════════════════════════════════ -->
 <!-- LANE 1: THE 60-SECOND HUMAN HORIZON                                     -->
 <!-- ═══════════════════════════════════════════════════════════════════════ -->
@@ -104,11 +122,6 @@ status:
 
 [30-second proof](#30-second-proof) · [Agentic federation role](#agentic-federation-role) · [MCP surface](#mcp-surface) · [Current verified state](#current-verified-state) · [Known gaps & upgrade queue](#evidence--known-gaps) · [`llms.txt`](./llms.txt) · [`LICENSE`](./LICENSE)
 
-[![Authority](https://img.shields.io/badge/authority-555__COMPUTE__ONLY-d4a853?style=flat-square)](#role-invariant)
-[![MCP](https://img.shields.io/badge/MCP-FastMCP_:18102-00b894?style=flat-square&logo=modelcontextprotocol&logoColor=white)](https://chron.arif-fazil.com/mcp)
-[![Port](https://img.shields.io/badge/health-:18102%2Fhealth-4fd1c5?style=flat-square)](https://chron.arif-fazil.com/health)
-[![License](https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square)](./LICENSE)
-
 | Audience | What you get |
 |---|---|
 | **Human** | Honest accountability over time — did predictions come true, how well-calibrated is the system, and what open loops are accruing debt? |
@@ -121,6 +134,12 @@ Live: `https://chron.arif-fazil.com` · MCP `https://chron.arif-fazil.com/mcp` �
 Sister organs: [arifOS](https://github.com/ariffazil/arifOS) · [A-FORGE](https://github.com/ariffazil/A-FORGE) · [AAA](https://github.com/ariffazil/AAA) · [FRAME](https://github.com/ariffazil/FRAME) · [arifFlow](https://github.com/ariffazil/arifFLOW) · [WELL](https://github.com/ariffazil/WELL) · [WEALTH](https://github.com/ariffazil/WEALTH) · [GEOX](https://github.com/ariffazil/GEOX) · [arif-fazil.com](https://github.com/ariffazil/arif-fazil.com)
 
 ---
+
+## Where CHRON sits in the loop
+
+CHRON is the "did what we expected actually happen" step: after [arifOS](https://github.com/ariffazil/arifOS#how-the-federation-works) judges and [A-FORGE](https://github.com/ariffazil/A-FORGE#the-loop-with-arifos) executes, CHRON compares the expectation with the outcome. [FRAME](https://github.com/ariffazil/FRAME#where-frame-sits-in-the-loop) separately checks that organs are alive and unchanged.
+
+Observed on the host, 2026-12-13 (`/health`): 339 prediction records, of which 93 active, 109 verified, 56 closed as untestable and 2 unverifiable. These are record counts, not an accuracy score. Whether the verifications changed any later decision is not measured here.
 
 ## Agentic federation role
 
