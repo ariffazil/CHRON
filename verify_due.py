@@ -174,6 +174,92 @@ def extract_price_from_wealth(result, price_keys=("price", "last", "close", "cur
     return None
 
 
+def extract_price_evidence_from_wealth(result, price_keys=("price", "last", "close", "current")):
+    """Return a price TOGETHER WITH the moment it describes.
+
+    WHY (2026-12-13): WEALTH already carries snapshot.ticker.timestamp and the
+    staleness class, but the old extractor dropped both and returned a bare number.
+    A bare number cannot say WHICH moment it describes, so a price fetched during
+    verification could be scored against a resolution window that had already closed.
+    """
+    data = parse_json(result)
+    if not data:
+        return None
+    snapshot = data.get("result", {}).get("snapshot", data.get("snapshot", {}))
+    ticker = snapshot.get("ticker", {})
+    price = None
+    for key in price_keys:
+        val = ticker.get(key)
+        if isinstance(val, (int, float)):
+            price = val
+            break
+    if price is None:
+        for key in price_keys:
+            val = snapshot.get(key)
+            if isinstance(val, (int, float)):
+                price = val
+                break
+    if price is None:
+        for key in price_keys:
+            val = data.get(key)
+            if isinstance(val, (int, float)):
+                price = val
+                break
+    if price is None:
+        return None
+    freshness = data.get("_freshness") or (data.get("result") or {}).get("_freshness") or {}
+    return {
+        "price": price,
+        "observed_at": ticker.get("timestamp") or snapshot.get("timestamp") or data.get("timestamp"),
+        "instrument": ticker.get("symbol"),
+        "staleness_class": freshness.get("staleness_class"),
+        "cache_age_seconds": freshness.get("cache_age_seconds"),
+        "evidence_class": "LIVE_FETCH",
+    }
+
+
+def _resolution_window(prediction):
+    """The resolution window a price observation must fall into, as (start, end).
+
+    CHRON stores the moment a prediction became due as `verify_at` (verified live
+    2026-12-13 on pred-5004749ee139 / pred-a1210fe9e53c / pred-xau-001-up4250).
+    Newer `chron_price_predictions` rows also carry `check_window_max`, which widens
+    the tolerance for multi-session claims. If no due moment exists, the window is
+    None and the verifier must fail closed — a price with no declared window cannot
+    be shown to belong to it.
+    """
+    due = None
+    for key in ("verify_at", "resolves", "resolve_at", "resolution_at", "resolves_at"):
+        if prediction.get(key):
+            due = prediction.get(key)
+            break
+    if not due:
+        return None
+    try:
+        start = datetime.fromisoformat(str(due).replace("Z", "+00:00"))
+    except Exception:
+        return None
+    hours = 24.0
+    if prediction.get("check_window_max"):
+        try:
+            hours = float(prediction.get("check_window_max"))
+        except Exception:
+            hours = 24.0
+    return start, start + timedelta(hours=hours)
+
+
+def _observed_in_window(observed_at, window):
+    """True when the observation timestamp falls inside the declared window."""
+    if not observed_at or not window:
+        return False
+    try:
+        obs = datetime.fromisoformat(str(observed_at).replace("Z", "+00:00"))
+    except Exception:
+        return False
+    start, end = window
+    return start <= obs <= end
+
+
 HUMAN_QUEUE = "/root/chron/data/human_verify_queue.jsonl"
 
 
@@ -238,10 +324,17 @@ def verify_ron95_price(prediction):
     """Check RON95 price from WEALTH fuel commodity data."""
     try:
         result = wealth_call("capital_market", {"mode": "commodity", "commodity": "fuel"})
-        price = extract_price_from_wealth(result)
-        if price is not None:
+        ev = extract_price_evidence_from_wealth(result)
+        if ev is not None:
+            price = ev["price"]
             threshold = prediction.get("threshold", 2.05)
-            return price <= threshold, f"RON95=RM{price:.2f}/litre (threshold ≤ RM{threshold:.2f})"
+            window = _resolution_window(prediction)
+            if not _observed_in_window(ev.get("observed_at"), window):
+                return None, ("point_in_time_unbound: observed_at=%s window=%s — no score written"
+                              % (ev.get("observed_at"), window))
+            LAST_EVIDENCE[prediction.get("prediction_id")] = ev
+            return price <= threshold, (f"RON95=RM{price:.2f}/litre (threshold ≤ RM{threshold:.2f}) "
+                                        f"[observed_at={ev.get('observed_at')} evidence_class={ev.get('evidence_class')}]")
         data = parse_json(result)
         return None, f"ron95_price_not_extracted: {json.dumps(data)[:400]}" if data else "wealth_commodity_no_data"
     except Exception as e:
@@ -252,11 +345,18 @@ def verify_brent_range(prediction):
     """Check Brent crude from WEALTH commodity data."""
     try:
         result = wealth_call("capital_market", {"mode": "oil"})
-        price = extract_price_from_wealth(result)
-        if price is not None:
+        ev = extract_price_evidence_from_wealth(result)
+        if ev is not None:
+            price = ev["price"]
             low = prediction.get("threshold_low", 65)
             high = prediction.get("threshold_high", 75)
-            return low <= price <= high, f"Brent=USD{price:.2f}/bbl (range USD{low}-{high})"
+            window = _resolution_window(prediction)
+            if not _observed_in_window(ev.get("observed_at"), window):
+                return None, ("point_in_time_unbound: observed_at=%s window=%s — no score written"
+                              % (ev.get("observed_at"), window))
+            LAST_EVIDENCE[prediction.get("prediction_id")] = ev
+            return low <= price <= high, (f"Brent=USD{price:.2f}/bbl (range USD{low}-{high}) "
+                                          f"[observed_at={ev.get('observed_at')} evidence_class={ev.get('evidence_class')}]")
         data = parse_json(result)
         return None, f"brent_price_not_extracted: {json.dumps(data)[:400]}" if data else "wealth_commodity_no_data"
     except Exception as e:
@@ -274,6 +374,8 @@ def verify_ron95_subsidy(prediction):
 
 
 # ── Event → verifier mapping ─────────────────────────────────────────
+
+LAST_EVIDENCE = {}
 
 VERIFIERS = {
     "pred-5004749ee139": (verify_ron95_price, "fuel-price-window"),
@@ -335,7 +437,11 @@ def main():
         log_entry({
             "event": "verified", "prediction_id": pid,
             "correct": correct, "observed": observed, "chron_response": vr_data,
+            "evidence": LAST_EVIDENCE.get(pid),
+            "evidence_class": (LAST_EVIDENCE.get(pid) or {}).get("evidence_class"),
+            "observed_at": (LAST_EVIDENCE.get(pid) or {}).get("observed_at"),
         })
+        LAST_EVIDENCE.pop(pid, None)
         print(f"  {'CORRECT' if correct else 'INCORRECT'} {pid}: {observed}")
         verified += 1
 
