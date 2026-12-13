@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+import types
+
 WORKTREE = Path(__file__).resolve().parent.parent
 
 
@@ -31,11 +33,16 @@ def _load_worktree_module(mod_name: str, file_name: str):
     return mod
 
 
+if "chron" not in sys.modules:
+    pkg = types.ModuleType("chron")
+    pkg.__path__ = [str(WORKTREE)]
+    sys.modules["chron"] = pkg
+
+if str(WORKTREE) not in sys.path:
+    sys.path.insert(0, str(WORKTREE))
+
 cpr = _load_worktree_module("wt_chron_proxy_reality", "chron_proxy_reality.py")
 lu = _load_worktree_module("wt_lesson_uptake", "lesson_uptake.py")
-# Expose worktree parent under package name `chron` for relative intra-worktree imports
-if "/root" not in sys.path:
-    sys.path.append("/root")
 lc = _load_worktree_module("wt_chron_loop_close", "chron_loop_close.py")
 
 
@@ -111,19 +118,35 @@ def test_observe_preserves_historical_timestamp_and_read_is_pure(pr_store):
 def test_rejects_stale_unattributed_same_source_incompatible_and_low_level(pr_store):
     now = datetime(2026, 12, 14, 7, 0, tzinfo=timezone.utc)
 
-    # 1. Stable low reality (0.3913) with flat high proxy (1.3964) != HEALTHY -> GAMING
+    # 1. Stable low reality (0.3913) with flat high proxy (1.3964) != HEALTHY -> GAMING (proxy divergence, not intent)
     _seed_pair_obs(
         pr_store,
         [
-            {"metric_type": "proxy", "value": 1.40, "observed_at": "2026-12-13T12:00:00Z"},
-            {"metric_type": "proxy", "value": 1.3964, "observed_at": "2026-12-14T00:00:00Z"},
-            {"metric_type": "reality", "value": 0.3913, "observed_at": "2026-12-13T12:00:00Z"},
-            {"metric_type": "reality", "value": 0.3913, "observed_at": "2026-12-14T00:00:00Z"},
+            {"metric_type": "proxy", "value": 1.40, "unit": "fq_quotient", "observed_at": "2026-12-13T12:00:00Z"},
+            {"metric_type": "proxy", "value": 1.3964, "unit": "fq_quotient", "observed_at": "2026-12-14T00:00:00Z"},
+            {"metric_type": "reality", "value": 0.3913, "unit": "healthy_actor_fraction", "observed_at": "2026-12-13T12:00:00Z"},
+            {"metric_type": "reality", "value": 0.3913, "unit": "healthy_actor_fraction", "observed_at": "2026-12-14T00:00:00Z"},
         ],
     )
     res_low = cpr.compute_correlation("pr-test-pair", now_utc=now)
     assert res_low["correlation_state"] == "GAMING"
+    assert res_low["intent_inferred"] is False
+    assert res_low["classification_note"] == "proxy_divergence_not_deliberate_intent"
     assert "REALITY_BELOW_ADEQUACY_FLOOR" in res_low["diagnostic_dimensions"]["blockers"]
+
+    # 1b. Unconfigured domain floor (e.g. lower-is-better brier_score=0.22) must NOT trigger 0.50 floor
+    _seed_pair_obs(
+        pr_store,
+        [
+            {"metric_type": "proxy", "value": 0.25, "unit": "brier_score", "observed_at": "2026-12-13T12:00:00Z"},
+            {"metric_type": "proxy", "value": 0.22, "unit": "brier_score", "observed_at": "2026-12-14T00:00:00Z"},
+            {"metric_type": "reality", "value": 0.24, "unit": "brier_score", "observed_at": "2026-12-13T12:00:00Z"},
+            {"metric_type": "reality", "value": 0.22, "unit": "brier_score", "observed_at": "2026-12-14T00:00:00Z"},
+        ],
+    )
+    res_brier = cpr.compute_correlation("pr-test-pair", now_utc=now)
+    assert res_brier["diagnostic_dimensions"]["absolute_adequacy"]["status"] == "DOMAIN_FLOOR_UNCONFIGURED"
+    assert res_brier["correlation_state"] == "HEALTHY"
 
     # 2. Same source (not independent) + acceptable values -> capped UNKNOWN, never HEALTHY
     _seed_pair_obs(

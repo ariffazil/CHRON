@@ -377,7 +377,10 @@ def _measured_effect(lesson: dict) -> dict:
     scope = "all_decisive_predictions"
     if error_type == "RANGE_STALE_AT_MINT":
         try:
-            from chron.chron_prediction import load_predictions as _load_predictions
+            try:
+                from chron.chron_prediction import load_predictions as _load_predictions
+            except ImportError:
+                from chron_prediction import load_predictions as _load_predictions
 
             preds_by_id = {
                 p.get("prediction_id"): p
@@ -1093,7 +1096,7 @@ def _inject_carry_forward(summary: dict) -> tuple[bool, str | None]:
             [sys.executable, "/root/scripts/carry_forward.py", "chron-inject"],
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=30,
         )
         if result.returncode == 0:
             return True, None

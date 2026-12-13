@@ -279,6 +279,15 @@ def _trend_to_delta(trend: str) -> int:
     return {"up": 1, "down": -1, "flat": 0, "insufficient": 0}[trend]
 
 
+ADEQUACY_FLOORS_BY_UNIT: dict[str, float] = {
+    "healthy_actor_fraction": 0.50,
+    "probe_agreement_fraction": 0.50,
+    "task_success_0_1": 0.50,
+    "ratio": 0.50,
+    "fraction": 0.50,
+}
+
+
 def compute_correlation(
     pair_id: str,
     window: int = 5,
@@ -347,15 +356,33 @@ def compute_correlation(
         and r_age_h <= max_age_hours
     )
 
-    floor = (
-        float(pair.get("reality_min_adequate", 0.50))
-        if reality_min_adequate is None
-        else float(reality_min_adequate)
-    )
+    reality_unit = reality_units[0] if len(reality_units) == 1 else ""
+    if reality_min_adequate is not None:
+        floor: Optional[float] = float(reality_min_adequate)
+    elif pair.get("reality_min_adequate") is not None:
+        floor = float(pair["reality_min_adequate"])
+    elif reality_unit in ADEQUACY_FLOORS_BY_UNIT:
+        floor = ADEQUACY_FLOORS_BY_UNIT[reality_unit]
+    else:
+        floor = None
+
     reality_latest = reality_values[-1] if reality_values else None
     proxy_latest = proxy_values[-1] if proxy_values else None
-    bounded_reality = bool(reality_win_rows) and 0.0 <= min(o["value"] for o in reality_win_rows) and max(o["value"] for o in reality_win_rows) <= 1.0
-    reality_adequate = (reality_latest >= floor) if (reality_latest is not None and bounded_reality) else True
+    bounded_reality = (
+        floor is not None
+        and bool(reality_win_rows)
+        and 0.0 <= min(o["value"] for o in reality_win_rows)
+        and max(o["value"] for o in reality_win_rows) <= 1.0
+    )
+    if floor is None:
+        reality_adequate = True
+        adequacy_status = "DOMAIN_FLOOR_UNCONFIGURED"
+    elif reality_latest is not None and bounded_reality:
+        reality_adequate = reality_latest >= floor
+        adequacy_status = "ADEQUATE" if reality_adequate else "BELOW_FLOOR"
+    else:
+        reality_adequate = True
+        adequacy_status = "UNBOUNDED_DOMAIN"
 
     blockers: list[str] = []
     if proxy_trend == "insufficient" or reality_trend == "insufficient":
@@ -436,8 +463,10 @@ def compute_correlation(
         "diagnostic_dimensions": {
             "trend": {"proxy": proxy_trend, "reality": reality_trend},
             "absolute_adequacy": {
-                "adequate": reality_adequate,
+                "adequate": None if floor is None else reality_adequate,
+                "status": adequacy_status,
                 "floor": floor if bounded_reality else None,
+                "unit": reality_unit or None,
                 "reality_latest": reality_latest,
             },
             "freshness": {
@@ -449,9 +478,14 @@ def compute_correlation(
             "source_independence": {"disjoint": sources_disjoint},
             "unit_compatibility": {"valid": units_valid},
             "coverage": {"proxy_n": len(proxy_values), "reality_n": len(reality_values)},
+            "intent_inferred": False,
             "blockers": blockers,
         },
         "correlation_state": state,
+        "intent_inferred": False,
+        "classification_note": (
+            "proxy_divergence_not_deliberate_intent" if state == "GAMING" else None
+        ),
         "is_divergent": state in ("GAMING", "WRONG_PROXY"),
         "diagnostic_needed": state in ("GAMING", "WRONG_PROXY", "FAILING"),
         "computed_at": _now_iso(),
