@@ -279,12 +279,16 @@ def _trend_to_delta(trend: str) -> int:
     return {"up": 1, "down": -1, "flat": 0, "insufficient": 0}[trend]
 
 
+# POLICY_CHOICE_UNRATIFIED (F13 ENFORCEMENT_REPAIR P3, 2026-12-16): the 0.50
+# adequacy floor is an engineering placeholder — no derivation, calibration, or
+# F13 ratification exists for any unit below. Value kept unchanged pending a
+# sovereign ruling; do not cite them as a derived standard.
 ADEQUACY_FLOORS_BY_UNIT: dict[str, float] = {
-    "healthy_actor_fraction": 0.50,
-    "probe_agreement_fraction": 0.50,
-    "task_success_0_1": 0.50,
-    "ratio": 0.50,
-    "fraction": 0.50,
+    "healthy_actor_fraction": 0.50,  # POLICY_CHOICE_UNRATIFIED — placeholder, not derived
+    "probe_agreement_fraction": 0.50,  # POLICY_CHOICE_UNRATIFIED — placeholder, not derived
+    "task_success_0_1": 0.50,  # POLICY_CHOICE_UNRATIFIED — placeholder, not derived
+    "ratio": 0.50,  # POLICY_CHOICE_UNRATIFIED — placeholder, not derived
+    "fraction": 0.50,  # POLICY_CHOICE_UNRATIFIED — placeholder, not derived
 }
 
 
