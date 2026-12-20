@@ -197,6 +197,13 @@ TOOL_ANNOTATIONS: dict[str, dict[str, Any]] = {
         "idempotentHint": False,
         "openWorldHint": False,
     },
+    "chron_close_inadmissible": {
+        "title": "Close Inadmissible",
+        "readOnlyHint": False,
+        "destructiveHint": False,
+        "idempotentHint": True,
+        "openWorldHint": False,
+    },
     "chron_resolve_event": {
         "title": "Resolve Event",
         "readOnlyHint": False,

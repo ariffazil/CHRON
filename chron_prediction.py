@@ -262,6 +262,12 @@ def load_predictions() -> list[dict]:
     return predictions
 
 
+TRIVIAL_CLAIMS = frozenset({"test", "testing", "spam", "hello", "foo", "bar", "demo"})
+TEST_SOURCES = frozenset(
+    {"test", "tests", "testing", "pytest", "unit-test", "unittest"}
+)
+
+
 def _admissibility(prediction: dict) -> tuple[bool, list[str]]:
     """QCOS Phase 0 selection rules (2026-11-14): falsifier + verification_method
     + confidence range + verify_at are REQUIRED at birth. Read-only check."""
@@ -279,6 +285,14 @@ def _admissibility(prediction: dict) -> tuple[bool, list[str]]:
         missing.append("confidence_range")
     if not prediction.get("verify_at"):
         missing.append("verify_at")
+    # ZEN-REALITY-CLOSURE-20261220: claims that are not claims (test/spam mints) are
+    # stamped at birth so the defect is visible in data. Stamping never drops the
+    # record; closure is a separate, append-only act (server.chron_close_inadmissible).
+    claim = str(prediction.get("claim") or "").strip().lower()
+    if claim in TRIVIAL_CLAIMS or len(claim.split()) < 3:
+        missing.append("trivial_claim")
+    if str(prediction.get("source") or "").strip().lower() in TEST_SOURCES:
+        missing.append("test_source")
     return (not missing), missing
 
 
@@ -391,7 +405,13 @@ def create_prediction(
             if (
                 extra.get("probe_id")
                 or extra.get("evidence_source") == "FRAME"
-                or (audience == "arif" and (extra.get("human_witness_approved") is True or extra.get("binding") == "HUMAN_WITNESS"))
+                or (
+                    audience == "arif"
+                    and (
+                        extra.get("human_witness_approved") is True
+                        or extra.get("binding") == "HUMAN_WITNESS"
+                    )
+                )
             )
             else "UNBOUND"
         ),
@@ -401,7 +421,13 @@ def create_prediction(
             if extra.get("evidence_source") == "FRAME"
             else (
                 "HUMAN_WITNESS"
-                if (audience == "arif" and (extra.get("human_witness_approved") is True or extra.get("binding") == "HUMAN_WITNESS"))
+                if (
+                    audience == "arif"
+                    and (
+                        extra.get("human_witness_approved") is True
+                        or extra.get("binding") == "HUMAN_WITNESS"
+                    )
+                )
                 else "NO_MACHINE_PROBE"
             )
         ),
@@ -475,11 +501,17 @@ VERDICT_UNVERIFIABLE = "UNVERIFIABLE"
 # re-offering itself to verify_due and kept aging attention debt forever.
 VERDICT_CLOSED_UNTESTABLE = "UNVERIFIABLE_CLOSED"
 VERDICT_VOID = "VOID"
+# ZEN-REALITY-CLOSURE-20261220: a record that was never admissible as a prediction
+# (test/spam mint, trivial claim) is closed AT ADMISSION — terminal, never scored,
+# birth record preserved. Distinct from VOID (which retracts a verification and
+# re-opens the arrow) and from UNVERIFIABLE_CLOSED (a legitimate claim whose window
+# shut). Written only by server.chron_close_inadmissible, append-only.
+VERDICT_INADMISSIBLE = "INADMISSIBLE"
 V_ACTIVE = "ACTIVE"
 
 _DECISIVE = (VERDICT_CORRECT, VERDICT_INCORRECT)
 # The arrow is FINISHED: scored, or explicitly closed as untestable.
-_RESOLVED = _DECISIVE + (VERDICT_CLOSED_UNTESTABLE,)
+_RESOLVED = _DECISIVE + (VERDICT_CLOSED_UNTESTABLE, VERDICT_INADMISSIBLE)
 
 
 def _canonical_verdict(rec: dict) -> str:
@@ -500,6 +532,11 @@ def _canonical_verdict(rec: dict) -> str:
         return VERDICT_INCORRECT
     if raw in (VERDICT_VOID, "VOIDED", "RETRACTED"):
         return VERDICT_VOID
+    if (
+        rec.get("resolution_class") == "INADMISSIBLE_ADMISSION"
+        or raw == VERDICT_INADMISSIBLE
+    ):
+        return VERDICT_INADMISSIBLE
     # An explicit closure outranks the generic UNVERIFIABLE spelling: it carries the
     # subject's or an agent's decision that the window is shut, not that evidence is late.
     if rec.get("resolution_class") == "CLOSED_UNTESTABLE" or (
@@ -565,7 +602,11 @@ def load_corrections() -> dict[str, dict]:
             if pid:
                 merged = by_pred.get(pid, {})
                 for k, v in rec.items():
-                    if k in ("correction_id", "corrected_at", "supersedes_correction_id"):
+                    if k in (
+                        "correction_id",
+                        "corrected_at",
+                        "supersedes_correction_id",
+                    ):
                         merged[k] = v
                     elif v not in (None, "", [], {}):
                         merged[k] = v

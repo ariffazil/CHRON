@@ -139,7 +139,7 @@ mcp = FastMCP(
     version="4.2.0",
     instructions=(
         "CHRON — Temporal Consequence Tracker. v4.2.0. "
-        "29 tools across the Arrow of Time: Event → Prediction → Verification → "
+        "30 tools across the Arrow of Time: Event → Prediction → Verification → "
         "Error → Lesson. Predicts, verifies, calibrates, learns. "
         "chron_frame_witness bridges the independent FRAME witness (separation of "
         "powers: FRAME observes from outside, arifOS adjudicates). "
@@ -426,6 +426,7 @@ def chron_store_stats() -> dict:
         if v.get("verdict") in ("VERIFIED_CORRECT", "VERIFIED_INCORRECT")
     ]
     unverifiable = [v for v in verified if v.get("verdict") == "UNVERIFIABLE"]
+    inadmissible = [v for v in verified if v.get("verdict") == "INADMISSIBLE"]
     orphans = [v for v in verified if v.get("orphan")]
     due = get_due()
     rstates = resolution_states()
@@ -440,6 +441,7 @@ def chron_store_stats() -> dict:
             "active": len(active),
             "verified": len(decisive),
             "unverifiable": len(unverifiable),
+            "inadmissible": len(inadmissible),
             "orphan_verification_records": len(orphans),
             "due_now": len(due),
             # Resolution-process states (audit 2026-09-25 #2) — derived, never
@@ -1001,6 +1003,7 @@ def chron_index_resource() -> str:
                 "chron_amend_verification",
                 "chron_attention_debt",
                 "chron_calibration_state",
+                "chron_close_inadmissible",
                 "chron_create_event",
                 "chron_episodes",
                 "chron_frame_witness",
@@ -1156,7 +1159,7 @@ def chron_schema_resource() -> str:
                 "audience": "arif|syed|both",
                 "source": "str",
                 "source_id": "str",
-                "status": "ACTIVE|VERIFIED_CORRECT|VERIFIED_INCORRECT|UNVERIFIABLE|VOID",
+                "status": "ACTIVE|VERIFIED_CORRECT|VERIFIED_INCORRECT|UNVERIFIABLE|UNVERIFIABLE_CLOSED|INADMISSIBLE|VOID",
                 "created_at": "ISO-8601",
             },
             "episode": {
@@ -1503,6 +1506,116 @@ def chron_resolve_unverifiable(
         "still_active": still_active,
         "prediction_id": prediction_id,
         "reason": reason,
+        "claim": pred.get("claim"),
+        "query_time": _now_iso(),
+    }
+
+
+@mcp.tool()
+def chron_close_inadmissible(
+    prediction_id: str,
+    reason: str,
+    evidence_ref: str,
+    actor: str | None = None,
+) -> dict:
+    """Close a prediction as INADMISSIBLE — invalid at admission, terminal, never scored.
+
+    Use for records that were never legitimate predictions: test or spam mints,
+    trivial claims, a claim with neither falsifier nor verifier. Append-only — the
+    birth record is preserved byte-for-byte and a closure record is appended with
+    ``verdict`` = INADMISSIBLE, ``resolution_class`` = INADMISSIBLE_ADMISSION. The
+    prediction leaves the active/due sets and stops aging attention debt, and is
+    EXCLUDED from Brier calibration (unscored). Never record a junk claim as
+    ``correct=False``: that would contaminate calibration as a "wrong" prediction.
+
+    Distinct from ``chron_resolve_unverifiable`` (a legitimate claim whose window
+    shut) and from VOID (a retraction of a verification, which re-opens the arrow).
+
+    Args:
+        prediction_id: The prediction to close
+        reason: Why it was inadmissible (free text, at least 10 characters)
+        evidence_ref: Path, sha256, or receipt id proving the admission defect — REQUIRED (F2)
+        actor: Who is closing it (defaults to the caller)
+    """
+    import sys as _sys
+
+    if not (reason or "").strip() or len(reason.strip()) < 10:
+        return {
+            "_is_error": True,
+            "error_code": "REASON_REQUIRED",
+            "error": "chron_close_inadmissible requires a reason of at least 10 characters",
+            "query_time": _now_iso(),
+        }
+    if not (evidence_ref or "").strip():
+        return {
+            "_is_error": True,
+            "error_code": "EVIDENCE_REQUIRED",
+            "error": "chron_close_inadmissible requires evidence_ref (path, sha256, or receipt id)",
+            "query_time": _now_iso(),
+        }
+    preds = load_predictions()
+    pred = next((p for p in preds if p["prediction_id"] == prediction_id), None)
+    if not pred:
+        return {
+            "_is_error": True,
+            "error_code": "PREDICTION_NOT_FOUND",
+            "error": f"Prediction {prediction_id} not found",
+            "query_time": _now_iso(),
+        }
+
+    # Same module instance that owns load_verifications — never a second import.
+    _cp = _sys.modules[load_verifications.__module__]
+    latest = load_verifications().get(prediction_id)
+    if latest:
+        cv = _cp._canonical_verdict(latest)
+        if cv == _cp.VERDICT_INADMISSIBLE:
+            return {
+                "status": "ALREADY_CLOSED",
+                "resolution_class": "INADMISSIBLE_ADMISSION",
+                "prediction_id": prediction_id,
+                "query_time": _now_iso(),
+            }
+        if cv in _cp._DECISIVE or cv == _cp.VERDICT_CLOSED_UNTESTABLE:
+            return {
+                "status": "ALREADY_RESOLVED",
+                "verdict": cv,
+                "prediction_id": prediction_id,
+                "query_time": _now_iso(),
+            }
+
+    closed_by = resolve_caller_actor(actor) or "unknown"
+    verif_record = {
+        "verification_id": f"vrf-{prediction_id}-INADMISSIBLE",
+        "prediction_id": prediction_id,
+        "verdict": _cp.VERDICT_INADMISSIBLE,
+        "resolution_class": "INADMISSIBLE_ADMISSION",
+        "brier_score": None,
+        "observed_outcome": f"INADMISSIBLE: {reason}",
+        "reason": reason,
+        "evidence_ref": evidence_ref,
+        "verified_at": _now_iso(),
+        "verified_by": "chron_close_inadmissible",
+        "closed_by": closed_by,
+    }
+    _append_verification_record(verif_record)
+
+    store = get_store()
+    ep = verify_from_result(
+        pred, f"INADMISSIBLE: {reason}", None, _cp.VERDICT_INADMISSIBLE
+    )
+    store.append(ep)
+
+    # OBSERVE the outcome instead of asserting it (APEX: Outcome > intention).
+    still_active = any(p.get("prediction_id") == prediction_id for p in get_active())
+    return {
+        "status": _cp.VERDICT_INADMISSIBLE,
+        "resolution_class": "INADMISSIBLE_ADMISSION",
+        "arrow": "CLOSED_UNSCORED",
+        "still_active": still_active,
+        "prediction_id": prediction_id,
+        "reason": reason,
+        "evidence_ref": evidence_ref,
+        "closed_by": closed_by,
         "claim": pred.get("claim"),
         "query_time": _now_iso(),
     }
@@ -2223,7 +2336,9 @@ async def health(request):
                 "mean_brier": calibration.get("mean_brier"),
                 "skill_vs_chance": calibration.get("skill_vs_chance"),
                 # D4-PATCH-2026-10-07 + RSI-2026-12-06: separate sample_sufficiency from skill_vs_chance.
-                "sample_sufficiency": calibration.get("sample_sufficiency", calibration.get("quality")),
+                "sample_sufficiency": calibration.get(
+                    "sample_sufficiency", calibration.get("quality")
+                ),
                 "quality": calibration.get("quality"),
                 "accuracy_ci95": calibration.get("accuracy_ci95"),
                 "warnings": calibration.get("warnings", []),
