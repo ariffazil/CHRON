@@ -37,7 +37,7 @@ def test_mcp_tool_count_and_annotations_parity():
 
     tools = asyncio.run(srv.mcp.list_tools())
     tool_names = {t.name for t in tools}
-    assert len(tool_names) == 29, f"expected 29 tools, got {len(tool_names)}: {sorted(tool_names)}"
+    assert len(tool_names) == 30, f"expected 30 tools, got {len(tool_names)}: {sorted(tool_names)}"
     assert "chron_time_now" in tool_names
     assert "chron_frame_witness" in tool_names
 
@@ -54,7 +54,7 @@ def test_chron_index_and_instructions_match_live_tools():
     tool_names = {t.name for t in tools}
 
     instructions = srv.mcp.instructions or ""
-    assert "29 tools" in instructions
+    assert "30 tools" in instructions
     assert "23 tools" not in instructions
 
     idx_fn = getattr(srv.chron_index_resource, "fn", srv.chron_index_resource)
